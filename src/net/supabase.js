@@ -1,0 +1,100 @@
+import { createClient } from '@supabase/supabase-js'
+
+function roomFromRow(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    hostId: row.host_id,
+    hostSeenAt: row.host_seen_at,
+    players: row.players,
+    gameId: row.game_id,
+    statePublic: row.state_public,
+    updatedAt: row.updated_at
+  }
+}
+
+function rowFromRoom(room) {
+  return {
+    id: room.id,
+    host_id: room.hostId,
+    host_seen_at: room.hostSeenAt,
+    players: room.players,
+    game_id: room.gameId,
+    state_public: room.statePublic,
+    updated_at: room.updatedAt
+  }
+}
+
+export function supabaseBackend(config) {
+  const client = createClient(config.url, config.anonKey)
+
+  function watchTable(table, filter, read, onChange) {
+    const load = async () => onChange(await read())
+    load()
+    const channel = client
+      .channel(`${table}-${filter}-${Math.random().toString(36).slice(2)}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table, filter }, load)
+      .subscribe()
+    return () => client.removeChannel(channel)
+  }
+
+  return {
+    kind: 'supabase',
+    async signIn() {
+      const { data } = await client.auth.getSession()
+      if (data.session?.user) return data.session.user.id
+      const signed = await client.auth.signInAnonymously()
+      if (signed.error) throw signed.error
+      return signed.data.user.id
+    },
+    watchRoom(roomId, onChange) {
+      return watchTable('rooms', `id=eq.${roomId}`, async () => {
+        const { data } = await client.from('rooms').select('*').eq('id', roomId).maybeSingle()
+        return roomFromRow(data)
+      }, onChange)
+    },
+    async writeRoom(room) {
+      const { error } = await client.from('rooms').upsert(rowFromRoom(room))
+      if (error) throw error
+    },
+    watchPrivate(roomId, playerId, onChange) {
+      return watchTable('room_private', `room_id=eq.${roomId}`, async () => {
+        const { data } = await client.from('room_private').select('data').eq('room_id', roomId).eq('player_id', playerId).maybeSingle()
+        return data?.data || null
+      }, onChange)
+    },
+    async writePrivate(roomId, playerId, payload) {
+      const { error } = await client.from('room_private').upsert({ room_id: roomId, player_id: playerId, data: payload })
+      if (error) throw error
+    },
+    watchSecret(roomId, onChange) {
+      return watchTable('room_secrets', `room_id=eq.${roomId}`, async () => {
+        const { data } = await client.from('room_secrets').select('data').eq('room_id', roomId).maybeSingle()
+        return data?.data || null
+      }, onChange)
+    },
+    async writeSecret(roomId, payload) {
+      const { error } = await client.from('room_secrets').upsert({ room_id: roomId, data: payload })
+      if (error) throw error
+    },
+    watchIntents(roomId, onChange) {
+      return watchTable('room_intents', `room_id=eq.${roomId}`, async () => {
+        const { data } = await client.from('room_intents').select('*').eq('room_id', roomId).order('at')
+        return (data || []).map((row) => ({ id: row.id, playerId: row.player_id, action: row.action, at: row.at }))
+      }, onChange)
+    },
+    async addIntent(roomId, intent) {
+      const { error } = await client.from('room_intents').insert({
+        room_id: roomId,
+        player_id: intent.playerId,
+        action: intent.action,
+        at: intent.at
+      })
+      if (error) throw error
+    },
+    async deleteIntent(roomId, intentId) {
+      const { error } = await client.from('room_intents').delete().eq('id', intentId).eq('room_id', roomId)
+      if (error) throw error
+    }
+  }
+}

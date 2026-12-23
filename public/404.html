@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Phone Party Games</title>
+    <script>
+      const path = window.location.pathname.replace(/\/$/, '')
+      const parts = path.split('/').filter(Boolean)
+      const repo = parts[0] || ''
+      const rest = parts.slice(1).join('/')
+      const target = '/' + repo + '/?p=' + encodeURIComponent('/' + rest) + window.location.search.replace('?', '&')
+      window.location.replace(target)
+    </script>
+  </head>
+  <body></body>
+</html>

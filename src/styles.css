@@ -1,0 +1,67 @@
+:root {
+  --bg: #140f24;
+  --panel: #22183a;
+  --ink: #f6f1ff;
+  --muted: #b7a8d6;
+  --accent: #ffb703;
+  --accent-2: #8ecae6;
+  --danger: #ef476f;
+  --ok: #80ed99;
+  --card: #2c2150;
+  --line: #3d2f66;
+  font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: radial-gradient(circle at top, #2a1d4d, var(--bg)); color: var(--ink); }
+body { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+#app { max-width: 720px; margin: 0 auto; padding: 16px; }
+h1, h2, h3 { margin: 0 0 8px; }
+p { color: var(--muted); line-height: 1.4; }
+button, input, select, textarea {
+  font: inherit;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  padding: 12px 14px;
+}
+button { background: var(--accent); color: #221400; font-weight: 700; border: 0; cursor: pointer; }
+button.secondary { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+button:disabled { opacity: 0.5; }
+input, textarea, select { width: 100%; }
+.stack { display: grid; gap: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.row > * { flex: 1; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 16px; }
+.muted { color: var(--muted); }
+.pill { display: inline-block; padding: 4px 8px; border-radius: 999px; background: #3a2b63; font-size: 12px; }
+.game-grid { display: grid; gap: 10px; }
+.game-card { text-align: left; background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+.game-card small { display: block; color: var(--muted); font-weight: 400; margin-top: 4px; }
+.players { display: flex; flex-wrap: wrap; gap: 6px; }
+.players span { background: #3a2b63; border-radius: 999px; padding: 6px 10px; }
+.banner { background: #3a2148; border-radius: 12px; padding: 10px 12px; }
+.hand, .board { display: grid; gap: 8px; }
+.board { grid-template-columns: repeat(5, 1fr); }
+.tile { min-height: 64px; border-radius: 12px; padding: 8px; background: #efe7c8; color: #221400; font-weight: 700; }
+.tile.red { background: #d62828; color: white; }
+.tile.blue { background: #1d4e89; color: white; }
+.tile.neutral { background: #d9c7a3; }
+.tile.assassin { background: #111; color: white; }
+.tile.revealed { opacity: 0.45; }
+.card-face {
+  min-height: 110px;
+  border-radius: 14px;
+  padding: 10px;
+  color: white;
+  display: flex;
+  align-items: flex-end;
+  font-weight: 700;
+}
+.uno { min-height: 72px; display: grid; place-items: center; font-weight: 800; color: white; }
+.canvas-wrap { background: white; border-radius: 12px; overflow: hidden; }
+canvas { width: 100%; touch-action: none; display: block; }
+.timer { font-size: 28px; font-weight: 800; color: var(--accent); }
+.secret { font-size: 22px; letter-spacing: 0.04em; }
+footer { margin-top: 24px; font-size: 12px; color: var(--muted); }
+a { color: var(--accent-2); }
