@@ -22,6 +22,7 @@ let secret = null
 let screen = 'home'
 let stops = []
 let applying = false
+let askedJoin = ''
 let heartbeat = null
 
 boot()
@@ -72,8 +73,19 @@ function enterRoom(code) {
 async function maybeJoin() {
   if (!room || room.players?.[me.id] || !me.name) return
   if (Object.keys(room.players || {}).length >= 10) return
-  room.players[me.id] = { id: me.id, name: me.name, joinedAt: Date.now(), lastSeen: Date.now() }
-  await backend.writeRoom(room)
+  if (room.hostId === me.id) {
+    room.players[me.id] = { id: me.id, name: me.name, joinedAt: Date.now(), lastSeen: Date.now() }
+    await backend.writeRoom(room)
+    return
+  }
+  if (askedJoin === room.id) return
+  askedJoin = room.id
+  await backend.addIntent(room.id, {
+    id: uid(),
+    playerId: me.id,
+    action: { type: 'JOIN', name: me.name },
+    at: Date.now()
+  })
 }
 
 async function maybeClaimHost() {
@@ -109,15 +121,29 @@ async function touch() {
 }
 
 async function applyIntents(intents) {
-  if (applying || room?.hostId !== me.id || !secret?.state) return
+  if (applying || room?.hostId !== me.id) return
   applying = true
   try {
-    let state = secret.state
+    let state = secret?.state || null
+    let changedPlayers = false
     for (const intent of intents) {
-      state = reduceGame(state, { ...intent.action, playerId: intent.playerId })
+      if (intent.action?.type === 'JOIN') {
+        if (!room.players[intent.playerId] && Object.keys(room.players).length < 10) {
+          room.players[intent.playerId] = {
+            id: intent.playerId,
+            name: intent.action.name || 'Player',
+            joinedAt: Date.now(),
+            lastSeen: Date.now()
+          }
+          changedPlayers = true
+        }
+      } else if (state) {
+        state = reduceGame(state, { ...intent.action, playerId: intent.playerId })
+      }
       await backend.deleteIntent(room.id, intent.id)
     }
-    if (intents.length) await publishState(state)
+    if (changedPlayers) await backend.writeRoom(room)
+    if (state && intents.some((intent) => intent.action?.type !== 'JOIN')) await publishState(state)
   } finally {
     applying = false
   }
