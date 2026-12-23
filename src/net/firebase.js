@@ -40,6 +40,13 @@ export function firebaseBackend(config) {
     async writeRoom(room) {
       await setDoc(doc(db, 'rooms', room.id), room)
     },
+    async touchRoom(room) {
+      await setDoc(doc(db, 'rooms', room.id), {
+        players: room.players,
+        hostId: room.hostId,
+        hostSeenAt: room.hostSeenAt
+      }, { merge: true })
+    },
     watchPrivate(roomId, playerId, onChange) {
       return onSnapshot(doc(db, 'rooms', roomId, 'private', playerId), (snap) => {
         onChange(snap.exists() ? snap.data() : null)

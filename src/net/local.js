@@ -55,6 +55,15 @@ export function localBackend() {
       store.rooms[room.id] = room
       save(store)
     },
+    async touchRoom(room) {
+      const store = load()
+      const current = store.rooms[room.id]
+      if (!current) return
+      current.players = room.players
+      current.hostId = room.hostId
+      current.hostSeenAt = room.hostSeenAt
+      save(store)
+    },
     watchPrivate(roomId, playerId, onChange) {
       return watch((store) => store.privates[roomId]?.[playerId] || null, onChange)
     },

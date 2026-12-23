@@ -67,6 +67,14 @@ export function supabaseBackend(config) {
       const { error } = await client.from('rooms').update(rowFromRoom(room)).eq('id', room.id)
       if (error) throw error
     },
+    async touchRoom(room) {
+      const { error } = await client.from('rooms').update({
+        players: room.players,
+        host_id: room.hostId,
+        host_seen_at: room.hostSeenAt
+      }).eq('id', room.id)
+      if (error) throw error
+    },
     watchPrivate(roomId, playerId, onChange) {
       return watchTable('room_private', `room_id=eq.${roomId}`, async () => {
         const { data } = await client.from('room_private').select('data').eq('room_id', roomId).eq('player_id', playerId).maybeSingle()

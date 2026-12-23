@@ -153,7 +153,7 @@ async function touch() {
   if (!room?.players?.[me.id]) return
   room.players[me.id].lastSeen = Date.now()
   if (room.hostId === me.id) room.hostSeenAt = Date.now()
-  await backend.writeRoom(room)
+  await backend.touchRoom(room)
 }
 
 async function applyIntents(intents) {
