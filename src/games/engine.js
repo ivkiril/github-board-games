@@ -507,6 +507,9 @@ function reduceSkribbl(state, action) {
     state.strokes.push(action.stroke)
     if (state.strokes.length > 80) state.strokes.shift()
   }
+  if (action.type === 'UNDO' && action.playerId === drawer && state.phase === 'draw' && state.strokes.length) {
+    state.strokes.pop()
+  }
   if (action.type === 'GUESS' && action.playerId !== drawer && state.phase === 'draw') {
     if (normalizeAnswer(action.text) === normalizeAnswer(state.word) && !state.guesses[action.playerId]) {
       const elapsed = now() - state.startedAt

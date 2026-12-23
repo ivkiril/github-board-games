@@ -3,7 +3,6 @@ import { localBackend } from './net/local.js'
 import { firebaseBackend } from './net/firebase.js'
 import { supabaseBackend } from './net/supabase.js'
 import { startGame, reduceGame, visibleClues, locationNames } from './games/engine.js'
-import { cardSvg } from './games/pictures.js'
 import { splitState, mergeView } from './games/privacy.js'
 import { roomCode, uid, playerList, escapeHtml, now } from './util.js'
 import firebaseConfig from './firebase-config.js'
@@ -256,6 +255,7 @@ function render(force = false) {
   else app.innerHTML = gameHtml()
   restoreInputs(saved)
   bind()
+  syncGuessReadout()
   lastRoomKey = roomKey
   lastMineKey = mineKey
   lastScreen = screen
@@ -374,18 +374,31 @@ function spyView(state, name) {
   `
 }
 
+function waveScale(state, guessValue) {
+  const mark = state.target != null ? `<div class="wave-mark" style="left:${Number(state.target)}%" title="Target ${Number(state.target)}"></div>` : ''
+  const guess = guessValue != null ? `<div class="wave-guess" id="guess-mark" style="left:${Number(guessValue)}%"></div>` : ''
+  return `
+    <div class="panel wave-scale">
+      <div class="wave-words"><span>0 · ${escapeHtml(state.left)}</span><span>${escapeHtml(state.right)} · 100</span></div>
+      <div class="wave-track">${mark}${guess}</div>
+      <div class="wave-ticks"><span>0</span><span>25</span><span>50</span><span>75</span><span>100</span></div>
+      ${state.target != null ? `<p class="muted">Mark: ${state.target}</p>` : '<p class="muted">The mark is hidden.</p>'}
+    </div>
+  `
+}
+
 function waveView(state, name) {
-  const showTarget = state.target != null
   const locked = state.locked || Object.keys(state.guesses || {})
   const others = state.order.filter((id) => id !== state.psychic)
+  const guessing = state.phase === 'guess' && me.id !== state.psychic && !locked.includes(me.id)
   return `
     <h2>Wavelength · round ${state.round}/3</h2>
     ${scoreLine(state.scores, name)}
-    <div class="panel">${escapeHtml(state.left)} ← ${showTarget ? state.target : '??'} → ${escapeHtml(state.right)}</div>
+    ${waveScale(state, guessing ? 50 : null)}
     ${state.phase === 'clue' && me.id === state.psychic ? `<input id="clue" placeholder="Clue" /><button id="send-clue">Give clue</button>` : ''}
     ${state.phase === 'clue' && me.id !== state.psychic ? waitingFor([state.psychic], name) : ''}
     ${state.phase === 'guess' ? `<p>Clue: <strong>${escapeHtml(state.clue)}</strong></p>` : ''}
-    ${state.phase === 'guess' && me.id !== state.psychic && !locked.includes(me.id) ? `<input id="guess" type="range" min="0" max="100" value="50" /><button id="send-guess">Lock guess</button>` : ''}
+    ${guessing ? `<p>Guess: <strong id="guess-value">50</strong> out of 100</p><input id="guess" type="range" min="0" max="100" value="50" /><button id="send-guess">Lock guess</button>` : ''}
     ${state.phase === 'guess' ? waitingFor(others.filter((id) => !locked.includes(id)), name) : ''}
     ${state.phase === 'reveal' ? `<div class="banner">Target ${state.target}. ${others.map((id) => `${escapeHtml(name(id))} guessed ${state.guesses?.[id]} (${state.points?.[id] ?? 0})`).join('. ')}.</div>${me.id === state.psychic ? '<button id="next">Next</button>' : waitingFor([state.psychic], name)}` : ''}
     ${state.phase === 'done' ? '<div class="banner">Three short rounds done.</div>' : ''}
@@ -408,14 +421,22 @@ function takeView(state, name) {
   `
 }
 
+function unoCard(card, tag = 'div') {
+  const bg = card.color === 'wild' ? '#222' : card.color
+  const label = card.value === 'wild4' ? '+4' : card.value === 'draw2' ? '+2' : card.value
+  if (tag === 'button') return `<button class="uno" style="background:${bg}" data-card="${card.id}">${label}</button>`
+  return `<div class="uno top-card" style="background:${bg}">${label}</div>`
+}
+
 function unoView(state, name) {
   const hand = state.hands?.[me.id] || []
   const top = state.discard[state.discard.length - 1]
   const turn = state.order[state.turn]
   return `
     <h2>Color shed</h2>
-    <p>Turn: ${escapeHtml(name(turn))}. Color: ${state.currentColor}. Top: ${top.color} ${top.value}</p>
-    ${me.id === turn && state.phase === 'play' ? `<div class="row">${hand.map((card) => `<button class="uno" style="background:${card.color === 'wild' ? '#222' : card.color}" data-card="${card.id}">${card.value}</button>`).join('')}</div><button id="draw" class="secondary">Draw</button>` : waitingFor(state.phase === 'play' ? [turn] : [], name)}
+    <p>Turn: ${escapeHtml(name(turn))}. Color: ${state.currentColor}.</p>
+    <div class="top-wrap">${unoCard(top)}</div>
+    ${me.id === turn && state.phase === 'play' ? `<div class="row">${hand.map((card) => unoCard(card, 'button')).join('')}</div><button id="draw" class="secondary">Draw</button>` : waitingFor(state.phase === 'play' ? [turn] : [], name)}
     ${state.phase === 'done' ? `<div class="banner">${escapeHtml(name(state.winner))} is out.</div>` : ''}
   `
 }
@@ -447,7 +468,7 @@ function drawView(state, name) {
     <p>${escapeHtml(name(drawer))} is drawing. ${mineDraw ? `Word: ${escapeHtml(state.word || '')}` : `Word starts with ${escapeHtml(word)}`}</p>
     ${scoreLine(state.scores, name)}
     <div class="canvas-wrap"><canvas id="pad" width="640" height="360"></canvas></div>
-    ${mineDraw ? '<button id="next">Next drawer</button>' : guessed ? '<p class="muted">You already guessed the word.</p>' : `<input id="guess" placeholder="Guess" /><button id="send-guess">Guess</button>`}
+    ${mineDraw ? '<div class="row"><button id="undo" class="secondary">Undo</button><button id="next">Next drawer</button></div>' : guessed ? '<p class="muted">You already guessed the word.</p>' : `<input id="guess" placeholder="Guess" /><button id="send-guess">Guess</button>`}
     ${state.phase === 'done' ? '<div class="banner">Everyone drew once.</div>' : ''}
   `
 }
@@ -461,7 +482,7 @@ function phoneView(state, name) {
   const waiting = state.order.filter((id) => !state.inbox?.[id])
   return `
     <h2>Drawing telephone · step ${state.step + 1}</h2>
-    ${submitted ? '<p class="muted">You already sent this step.</p>' : state.phase === 'draw' ? `<p>${escapeHtml(prompt.text || '')}</p><div class="canvas-wrap"><canvas id="pad" width="640" height="360"></canvas></div><button id="send-drawing">Pass drawing</button>` : `<p>Guess the drawing.</p>${prompt.drawing ? `<img alt="" src="${prompt.drawing}" style="max-width:100%" />` : ''}<input id="guess" /><button id="send-guess">Pass guess</button>`}
+    ${submitted ? '<p class="muted">You already sent this step.</p>' : state.phase === 'draw' ? `<p>${escapeHtml(prompt.text || '')}</p><div class="canvas-wrap"><canvas id="pad" width="640" height="360"></canvas></div><div class="row"><button id="undo" class="secondary">Undo</button><button id="send-drawing">Pass drawing</button></div>` : `<p>Guess the drawing.</p>${prompt.drawing ? `<img alt="" src="${prompt.drawing}" style="max-width:100%" />` : ''}<input id="guess" /><button id="send-guess">Pass guess</button>`}
     ${waitingFor(waiting, name)}
   `
 }
@@ -521,11 +542,12 @@ function cardButton(id, mode = 'play') {
 }
 
 function cardFace(id) {
-  return `<div class="card-face">${cardSvg(id)}</div>`
+  const n = String(id).padStart(2, '0')
+  return `<div class="card-face"><img class="card-art" src="./cards/${n}.jpg" alt="Picture ${id}" /></div>`
 }
 
 function footer() {
-  return `<footer>Unofficial fan rules. Picture cards are original illustrations, not Dixit art. Cards Against Humanity text is CC BY-NC-SA. This site is non-commercial. <a href="./licenses/NOTICES.md">Credits</a></footer>`
+  return `<footer>Unofficial fan rules. Picture cards are free-to-use photographs, not Dixit art. Cards Against Humanity text is CC BY-NC-SA. This site is non-commercial. <a href="./licenses/NOTICES.md">Credits</a></footer>`
 }
 
 function bind() {
@@ -552,7 +574,19 @@ function bind() {
   document.querySelectorAll('[data-accuse]').forEach((button) => button.addEventListener('click', () => act({ type: 'ACCUSE', target: button.dataset.accuse })))
   document.querySelectorAll('[data-row]').forEach((button) => button.addEventListener('click', () => act({ type: 'TAKE_ROW', row: Number(button.dataset.row) })))
   document.querySelectorAll('[data-index]').forEach((button) => button.addEventListener('click', () => act({ type: 'GUESS', index: Number(button.dataset.index) })))
+  document.querySelector('#guess')?.addEventListener('input', syncGuessReadout)
+  document.querySelector('#undo')?.addEventListener('click', undoStroke)
   setupPad()
+}
+
+function syncGuessReadout() {
+  const slider = document.querySelector('#guess[type="range"]')
+  if (!slider) return
+  const value = slider.value
+  const label = document.querySelector('#guess-value')
+  const mark = document.querySelector('#guess-mark')
+  if (label) label.textContent = value
+  if (mark) mark.style.left = `${value}%`
 }
 
 function value(selector) {
@@ -667,21 +701,57 @@ function playCard(button) {
   } else act({ type: 'PLAY', card })
 }
 
-function setupPad() {
-  const canvas = document.querySelector('#pad')
-  if (!canvas) return
+let localStrokes = []
+let localStrokeKey = ''
+
+function padStrokes() {
+  const state = viewState()
+  if (state?.game === 'drawphone') {
+    const key = `${room?.id || ''}:${state.step}:${state.phase}`
+    if (key !== localStrokeKey) {
+      localStrokeKey = key
+      localStrokes = []
+    }
+    return localStrokes
+  }
+  return state?.strokes || []
+}
+
+function paintPad(canvas) {
   const ctx = canvas.getContext('2d')
   ctx.fillStyle = 'white'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   ctx.strokeStyle = '#111'
   ctx.lineWidth = 4
   ctx.lineCap = 'round'
+  padStrokes().forEach((stroke) => drawStroke(ctx, stroke))
+}
+
+function undoStroke() {
   const state = viewState()
-  ;(state?.strokes || []).forEach((stroke) => drawStroke(ctx, stroke))
+  if (state?.game === 'skribbl') {
+    if (state.order[state.drawerIndex] === me.id) act({ type: 'UNDO' })
+    return
+  }
+  if (state?.game === 'drawphone' && state.phase === 'draw' && !state.inbox?.[me.id]) {
+    padStrokes()
+    if (!localStrokes.length) return
+    localStrokes.pop()
+    const canvas = document.querySelector('#pad')
+    if (canvas) paintPad(canvas)
+  }
+}
+
+function setupPad() {
+  const canvas = document.querySelector('#pad')
+  if (!canvas) return
+  paintPad(canvas)
+  const state = viewState()
   if (state?.game === 'skribbl' && state.order[state.drawerIndex] !== me.id) return
-  if (state?.game === 'drawphone' && state.phase !== 'draw') return
+  if (state?.game === 'drawphone' && (state.phase !== 'draw' || state.inbox?.[me.id])) return
   let drawing = false
   let current = []
+  const ctx = canvas.getContext('2d')
   const point = (event) => {
     const rect = canvas.getBoundingClientRect()
     const source = event.touches ? event.touches[0] : event
@@ -697,11 +767,14 @@ function setupPad() {
   const end = () => {
     if (!drawing) return
     drawing = false
+    if (!current.length) return
     if (viewState()?.game === 'skribbl') act({ type: 'STROKE', stroke: current })
+    if (viewState()?.game === 'drawphone') localStrokes.push(current)
   }
   canvas.addEventListener('pointerdown', start)
   canvas.addEventListener('pointermove', move)
   canvas.addEventListener('pointerup', end)
+  canvas.addEventListener('pointercancel', end)
 }
 
 function drawStroke(ctx, stroke) {

@@ -125,6 +125,21 @@ test('wavelength waits for every guess', () => {
   assert.equal(state.guesses.p2, undefined)
 })
 
+test('draw and guess undo removes the last stroke', () => {
+  let state = startGame('skribbl', players(3))
+  const drawer = state.order[state.drawerIndex]
+  state = reduceGame(state, { type: 'STROKE', playerId: drawer, stroke: [{ x: 1, y: 1 }, { x: 2, y: 2 }] })
+  state = reduceGame(state, { type: 'STROKE', playerId: drawer, stroke: [{ x: 3, y: 3 }, { x: 4, y: 4 }] })
+  state = reduceGame(state, { type: 'UNDO', playerId: drawer })
+  assert.equal(state.strokes.length, 1)
+  state = reduceGame(state, { type: 'UNDO', playerId: state.order.find((id) => id !== drawer) })
+  assert.equal(state.strokes.length, 1)
+  state = reduceGame(state, { type: 'UNDO', playerId: drawer })
+  assert.equal(state.strokes.length, 0)
+  state = reduceGame(state, { type: 'UNDO', playerId: drawer })
+  assert.equal(state.strokes.length, 0)
+})
+
 test('herd gives a cow to the odd answer', () => {
   let state = startGame('herd', players(4))
   state = reduceGame(state, { type: 'ANSWER', playerId: 'p0', text: 'cat' })

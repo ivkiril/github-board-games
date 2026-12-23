@@ -13,7 +13,7 @@ export const GAMES = [
     min: 3,
     max: 10,
     blurb: 'Find the spy. One short round, about 6 minutes.',
-    rules: 'Spyfall. One player is the spy. Each other player is told the location and a role at that location. The spy is told neither. The round lasts 6 minutes. Players may ask each other questions. The location may not be named. A player may accuse another player of being the spy. The accused player does not vote. If more than half of the other players vote yes, the round ends. If the accused player was the spy, the other players win. If not, the spy wins. Before the round ends, the spy may name a location. A correct name wins for the spy. A wrong name wins for the other players. If time runs out and the spy has not been identified, the spy wins.'
+    rules: 'Spyfall. One player is the spy. Every other player is told the same location and a role at that location. The spy is told neither. The round lasts 6 minutes. Players may ask each other questions about the place. The location may not be named. Any player may ask a question. The site does not set a speaking order. A player may accuse another player of being the spy. The accused player does not vote. If more than half of the other players vote yes, the round ends. If the accused player was the spy, the other players win. If not, the spy wins. Before the round ends, the spy may name a location. A correct name wins for the spy. A wrong name wins for the other players. If time runs out and the spy has not been identified, the spy wins.'
   },
   {
     id: 'wavelength',

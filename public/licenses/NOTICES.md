@@ -2,7 +2,7 @@
 
 This is an unofficial fan site for short phone games. Game names such as Dixit, Spyfall, Wavelength, Take 5, UNO, Cards Against Humanity, Codenames, Just One, and Herd Mentality belong to their owners. This project is not affiliated with them.
 
-Picture cards use original illustrations drawn for this site. No Dixit artwork is included.
+Picture cards use free-to-use photographs. No Dixit artwork is included. Each file is public domain or CC0. Sources are listed in [cards.md](cards.md).
 
 ## Reused open-source work
 
