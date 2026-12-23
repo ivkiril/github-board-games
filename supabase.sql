@@ -52,7 +52,7 @@ create or replace function public.create_room(
 ) returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   stored text;
@@ -61,7 +61,7 @@ begin
     raise exception 'not signed in';
   end if;
   select password_hash into stored from site_secret where id = 1;
-  if stored is null or crypt(p_password, stored) is distinct from stored then
+  if stored is null or extensions.crypt(p_password, stored) is distinct from stored then
     raise exception 'wrong password';
   end if;
   insert into rooms (id, host_id, host_seen_at, players, game_id, state_public, updated_at)
