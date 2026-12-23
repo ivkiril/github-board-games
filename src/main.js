@@ -32,6 +32,7 @@ let lastRoomKey = ''
 let lastMineKey = ''
 let lastScreen = ''
 let timeoutSent = false
+let intentsDirty = false
 
 boot()
 
@@ -156,7 +157,11 @@ async function touch() {
 }
 
 async function applyIntents(intents) {
-  if (applying || room?.hostId !== me.id) return
+  if (room?.hostId !== me.id) return
+  if (applying) {
+    intentsDirty = true
+    return
+  }
   applying = true
   try {
     let state = secret?.state || null
@@ -186,6 +191,10 @@ async function applyIntents(intents) {
     if (state && changedGame) await publishState(state)
   } finally {
     applying = false
+    if (intentsDirty) {
+      intentsDirty = false
+      applyIntents(pendingIntents)
+    }
   }
 }
 
