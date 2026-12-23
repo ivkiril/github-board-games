@@ -65,6 +65,66 @@ test('just one cancels duplicate clues', () => {
   assert.deepEqual(visibleClues(state), [])
 })
 
+test('a second play, vote, or guess from the same player is ignored', () => {
+  let dixit = startGame('dixit', players(3))
+  const storyCard = dixit.hands.p0[0]
+  dixit = reduceGame(dixit, { type: 'CLUE', playerId: 'p0', clue: 'river', card: storyCard })
+  dixit = reduceGame(dixit, { type: 'CLUE', playerId: 'p0', clue: 'again', card: dixit.hands.p0[0] })
+  assert.equal(dixit.clue, 'river')
+  const first = dixit.hands.p1[0]
+  const second = dixit.hands.p1[1]
+  dixit = reduceGame(dixit, { type: 'PLAY', playerId: 'p1', card: first })
+  dixit = reduceGame(dixit, { type: 'PLAY', playerId: 'p1', card: second })
+  assert.equal(dixit.played.p1, first)
+  dixit = reduceGame(dixit, { type: 'PLAY', playerId: 'p2', card: dixit.hands.p2[0] })
+  assert.equal(dixit.phase, 'vote')
+  const voteCard = dixit.played.p0
+  dixit = reduceGame(dixit, { type: 'VOTE', playerId: 'p1', card: voteCard })
+  dixit = reduceGame(dixit, { type: 'VOTE', playerId: 'p1', card: dixit.played.p2 })
+  assert.equal(dixit.votes.p1, voteCard)
+  assert.equal(dixit.phase, 'vote')
+
+  let spy = startGame('spyfall', players(3))
+  spy = reduceGame(spy, { type: 'ACCUSE', playerId: 'p0', target: 'p1' })
+  spy = reduceGame(spy, { type: 'VOTE_ACCUSE', playerId: 'p1', yes: true })
+  assert.equal(spy.votes.p1, undefined)
+  spy = reduceGame(spy, { type: 'VOTE_ACCUSE', playerId: 'p0', yes: true })
+  spy = reduceGame(spy, { type: 'VOTE_ACCUSE', playerId: 'p0', yes: false })
+  assert.equal(spy.votes.p0, true)
+  assert.equal(spy.phase, 'accused')
+
+  let wave = startGame('wavelength', players(3))
+  wave = reduceGame(wave, { type: 'CLUE', playerId: 'p0', clue: 'warm' })
+  wave = reduceGame(wave, { type: 'GUESS', playerId: 'p1', value: 10 })
+  wave = reduceGame(wave, { type: 'GUESS', playerId: 'p1', value: 90 })
+  assert.equal(wave.guesses.p1, 10)
+  assert.equal(wave.phase, 'guess')
+  wave = reduceGame(wave, { type: 'GUESS', playerId: 'p2', value: 40 })
+  assert.equal(wave.phase, 'reveal')
+  assert.equal(typeof wave.points.p1, 'number')
+  assert.equal(typeof wave.points.p2, 'number')
+})
+
+test('take 5 cannot play twice in one trick', () => {
+  let state = startGame('take5', players(3))
+  const first = state.hands.p0[0]
+  const second = state.hands.p0[1]
+  state = reduceGame(state, { type: 'PLAY', playerId: 'p0', card: first })
+  const left = state.hands.p0.length
+  state = reduceGame(state, { type: 'PLAY', playerId: 'p0', card: second })
+  assert.equal(state.played.p0, first)
+  assert.equal(state.hands.p0.length, left)
+  assert.equal(state.phase, 'play')
+})
+
+test('wavelength waits for every guess', () => {
+  let state = startGame('wavelength', players(3))
+  state = reduceGame(state, { type: 'CLUE', playerId: 'p0', clue: 'night' })
+  state = reduceGame(state, { type: 'GUESS', playerId: 'p1', value: 22 })
+  assert.equal(state.phase, 'guess')
+  assert.equal(state.guesses.p2, undefined)
+})
+
 test('herd gives a cow to the odd answer', () => {
   let state = startGame('herd', players(4))
   state = reduceGame(state, { type: 'ANSWER', playerId: 'p0', text: 'cat' })

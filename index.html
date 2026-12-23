@@ -9,6 +9,21 @@
   </head>
   <body>
     <div id="app"></div>
+    <script>
+      function showBootError(message) {
+        var app = document.getElementById('app')
+        if (app && !app.childNodes.length) {
+          app.textContent = message || 'The page failed to load.'
+        }
+      }
+      window.addEventListener('error', function (event) {
+        showBootError(event.message)
+      })
+      window.addEventListener('unhandledrejection', function (event) {
+        var reason = event.reason
+        showBootError(reason && reason.message ? reason.message : 'The page failed to load.')
+      })
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

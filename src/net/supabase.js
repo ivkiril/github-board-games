@@ -53,8 +53,18 @@ export function supabaseBackend(config) {
         return roomFromRow(data)
       }, onChange)
     },
+    async createRoom(room, password) {
+      const { error } = await client.rpc('create_room', {
+        p_id: room.id,
+        p_password: password,
+        p_host_seen_at: room.hostSeenAt,
+        p_players: room.players,
+        p_updated_at: room.updatedAt
+      })
+      if (error) throw error
+    },
     async writeRoom(room) {
-      const { error } = await client.from('rooms').upsert(rowFromRoom(room))
+      const { error } = await client.from('rooms').update(rowFromRoom(room)).eq('id', room.id)
       if (error) throw error
     },
     watchPrivate(roomId, playerId, onChange) {

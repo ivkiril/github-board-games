@@ -1,8 +1,9 @@
-import { gamesForCount, GAMES } from './catalog.js'
+import { gamesForCount, GAMES, rulesFor } from './catalog.js'
 import { localBackend } from './net/local.js'
 import { firebaseBackend } from './net/firebase.js'
 import { supabaseBackend } from './net/supabase.js'
-import { startGame, reduceGame, cardStyle, visibleClues } from './games/engine.js'
+import { startGame, reduceGame, visibleClues, locationNames } from './games/engine.js'
+import { cardSvg } from './games/pictures.js'
 import { splitState, mergeView } from './games/privacy.js'
 import { roomCode, uid, playerList, escapeHtml, now } from './util.js'
 import firebaseConfig from './firebase-config.js'
@@ -24,20 +25,31 @@ let stops = []
 let applying = false
 let askedJoin = ''
 let heartbeat = null
+let bootError = ''
+let homeError = ''
+let pendingIntents = []
+let lastRoomKey = ''
+let lastMineKey = ''
+let lastScreen = ''
+let timeoutSent = false
 
 boot()
 
 async function boot() {
-  me.id = await backend.signIn()
-  const code = roomFromLocation()
-  if (code) {
-    screen = 'room'
-    enterRoom(code)
+  render(true)
+  setInterval(tickTimer, 1000)
+  try {
+    me.id = await backend.signIn()
+    const code = roomFromLocation()
+    if (code) {
+      screen = 'room'
+      enterRoom(code)
+    }
+    render(true)
+  } catch (error) {
+    bootError = error?.message || 'The page could not sign in.'
+    render(true)
   }
-  render()
-  setInterval(() => {
-    if (room?.statePublic?.game === 'spyfall' && room.statePublic.phase !== 'done') render()
-  }, 1000)
 }
 
 function roomFromLocation() {
@@ -53,19 +65,40 @@ function clearWatch() {
   stops.forEach((stop) => stop?.())
   stops = []
   clearInterval(heartbeat)
+  pendingIntents = []
+  timeoutSent = false
+}
+
+function roomFingerprint(next) {
+  if (!next) return ''
+  const players = {}
+  Object.entries(next.players || {}).forEach(([id, player]) => {
+    players[id] = { id: player.id, name: player.name, joinedAt: player.joinedAt }
+  })
+  return JSON.stringify({
+    id: next.id,
+    hostId: next.hostId,
+    gameId: next.gameId,
+    statePublic: next.statePublic,
+    players
+  })
 }
 
 function enterRoom(code) {
   clearWatch()
   stops.push(backend.watchRoom(code, (next) => {
+    const key = roomFingerprint(next)
+    const changed = key !== lastRoomKey
     room = next
     maybeClaimHost()
     maybeJoin()
-    render()
+    if (changed) render()
   }))
   stops.push(backend.watchPrivate(code, me.id, (next) => {
+    const key = JSON.stringify(next)
+    const changed = key !== lastMineKey
     mine = next
-    render()
+    if (changed) render()
   }))
   heartbeat = setInterval(touch, 8000)
 }
@@ -107,8 +140,10 @@ function watchHost(roomId) {
   hostWatching = roomId
   stops.push(backend.watchSecret(roomId, (next) => {
     secret = next
+    applyIntents(pendingIntents)
   }))
   stops.push(backend.watchIntents(roomId, (intents) => {
+    pendingIntents = intents
     applyIntents(intents)
   }))
 }
@@ -126,6 +161,7 @@ async function applyIntents(intents) {
   try {
     let state = secret?.state || null
     let changedPlayers = false
+    let changedGame = false
     for (const intent of intents) {
       if (intent.action?.type === 'JOIN') {
         if (!room.players[intent.playerId] && Object.keys(room.players).length < 10) {
@@ -137,13 +173,17 @@ async function applyIntents(intents) {
           }
           changedPlayers = true
         }
+        await backend.deleteIntent(room.id, intent.id)
+      } else if (!room.gameId) {
+        await backend.deleteIntent(room.id, intent.id)
       } else if (state) {
         state = reduceGame(state, { ...intent.action, playerId: intent.playerId })
+        changedGame = true
+        await backend.deleteIntent(room.id, intent.id)
       }
-      await backend.deleteIntent(room.id, intent.id)
     }
     if (changedPlayers) await backend.writeRoom(room)
-    if (state && intents.some((intent) => intent.action?.type !== 'JOIN')) await publishState(state)
+    if (state && changedGame) await publishState(state)
   } finally {
     applying = false
   }
@@ -165,24 +205,78 @@ function viewState() {
   return mergeView(room.statePublic, mine, me.id)
 }
 
-function render() {
+function captureInputs() {
+  const values = {}
+  app.querySelectorAll('input, textarea, select').forEach((el) => {
+    if (!el.id) return
+    values[el.id] = el.type === 'checkbox' ? el.checked : el.value
+  })
+  const active = document.activeElement
+  return {
+    values,
+    focusId: active && app.contains(active) ? active.id : '',
+    start: active?.selectionStart,
+    end: active?.selectionEnd
+  }
+}
+
+function restoreInputs(saved) {
+  Object.entries(saved.values).forEach(([id, value]) => {
+    const el = document.getElementById(id)
+    if (!el) return
+    if (el.type === 'checkbox') el.checked = value
+    else el.value = value
+  })
+  if (!saved.focusId) return
+  const focus = document.getElementById(saved.focusId)
+  if (!focus) return
+  focus.focus()
+  if (typeof saved.start === 'number' && focus.setSelectionRange) {
+    try { focus.setSelectionRange(saved.start, saved.end) } catch { /* number inputs */ }
+  }
+}
+
+function render(force = false) {
+  const roomKey = roomFingerprint(room)
+  const mineKey = JSON.stringify(mine)
+  if (!force && screen === lastScreen && roomKey === lastRoomKey && mineKey === lastMineKey) return
+  const saved = captureInputs()
   if (screen === 'home') app.innerHTML = homeHtml()
   else if (!room) app.innerHTML = '<div class="panel">Looking for that room… If it does not appear, check the code and your name.</div>' + footer()
   else if (!room.gameId) app.innerHTML = lobbyHtml()
   else app.innerHTML = gameHtml()
+  restoreInputs(saved)
   bind()
+  lastRoomKey = roomKey
+  lastMineKey = mineKey
+  lastScreen = screen
+}
+
+function tickTimer() {
+  const state = room?.statePublic
+  if (state?.game !== 'spyfall' || state.phase === 'done') return
+  const left = Math.max(0, Math.ceil((state.duration - (now() - state.startedAt)) / 1000))
+  const timer = document.querySelector('.timer')
+  if (timer) timer.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+  if (left <= 0 && room.hostId === me.id && !timeoutSent) {
+    timeoutSent = true
+    act({ type: 'TIMEOUT' })
+  }
 }
 
 function homeHtml() {
   return `
     <h1>Phone party</h1>
     <p>Open the same room on 3–10 phones. Pick a short game once everyone is in.</p>
+    ${bootError ? `<div class="error">${escapeHtml(bootError)}</div>` : ''}
+    ${homeError ? `<div class="error">${escapeHtml(homeError)}</div>` : ''}
     <div class="panel stack">
       <label>Your name<input id="name" value="${escapeHtml(me.name)}" maxlength="18" /></label>
-      <button id="create">Create a room</button>
+      <label>Room password<input id="password" type="password" autocomplete="off" /></label>
+      <button id="create" ${me.id ? '' : 'disabled'}>Create a room</button>
       <label>Room code<input id="code" maxlength="4" placeholder="ABCD" /></label>
-      <button id="join" class="secondary">Join</button>
-      <p class="muted">${backend.kind === 'local' ? 'Local rooms work across tabs on this device until live config is added.' : 'Live rooms sync across phones.'}</p>
+      <button id="join" class="secondary" ${me.id ? '' : 'disabled'}>Join</button>
+      <p class="muted">${me.id ? (backend.kind === 'local' ? 'Local rooms work across tabs on this device until live config is added.' : 'Live rooms sync across phones.') : 'Connecting…'}</p>
     </div>
     ${footer()}
   `
@@ -198,7 +292,7 @@ function lobbyHtml() {
     <p>Share this code or <a href="${invite}">invite link</a>. ${players.length} here. The host starts when the count fits a game.</p>
     <div class="players">${players.map((p) => `<span>${escapeHtml(p.name)}${p.id === room.hostId ? ' · host' : ''}</span>`).join('')}</div>
     <div class="game-grid" style="margin-top:12px">
-      ${games.map((game) => `<button class="game-card" data-game="${game.id}" ${host && players.length >= 3 ? '' : 'disabled'}><strong>${game.name}</strong><small>${game.min}–${game.max} · ${game.blurb}</small></button>`).join('') || '<p>Need 3–10 people for a game.</p>'}
+      ${games.map((game) => `<div class="panel game-card"><strong>${game.name}</strong><small>${game.min}–${game.max} · ${game.blurb}</small><p class="rules">${escapeHtml(game.rules)}</p><button data-game="${game.id}" ${host && players.length >= 3 ? '' : 'disabled'}>Start ${escapeHtml(game.name)}</button></div>`).join('') || '<p>Need 3–10 people for a game.</p>'}
     </div>
     <p class="muted">Hidden right now: ${GAMES.filter((game) => !games.includes(game)).map((game) => `${game.name} (${game.min}–${game.max})`).join(', ') || 'none'}.</p>
     ${footer()}
@@ -210,7 +304,7 @@ function gameHtml() {
   if (!state) return '<div class="panel">Loading the table…</div>' + footer()
   const players = playerList(room)
   const name = (id) => players.find((p) => p.id === id)?.name || 'Player'
-  return `<button id="leave" class="secondary">Back to lobby</button><div class="stack" style="margin-top:12px">${renderState(state, name)}</div>${footer()}`
+  return `<button id="leave" class="secondary">Back to lobby</button><div class="stack" style="margin-top:12px"><p class="rules">${escapeHtml(rulesFor(state.game))}</p>${renderState(state, name)}</div>${footer()}`
 }
 
 function renderState(state, name) {
@@ -228,17 +322,28 @@ function renderState(state, name) {
   return '<p>Unknown game.</p>'
 }
 
+function waitingFor(ids, name) {
+  if (!ids.length) return ''
+  return `<p class="muted">Waiting for ${ids.map((id) => escapeHtml(name(id))).join(', ')}.</p>`
+}
+
 function dixitView(state, name) {
   const hand = state.hands?.[me.id] || []
   const table = state.phase === 'vote' ? state.table || [] : []
+  const playedIds = state.playedIds || Object.keys(state.played || {})
+  const voted = state.votes || {}
+  const others = state.order.filter((id) => id !== state.storyteller)
   return `
     <h2>Picture clues · round ${state.round}/3</h2>
     <p>Storyteller: ${escapeHtml(name(state.storyteller))}. ${state.clue ? `Clue: <strong>${escapeHtml(state.clue)}</strong>` : 'Waiting for a clue.'}</p>
     ${scoreLine(state.scores, name)}
-    ${state.phase === 'clue' && me.id === state.storyteller ? `<input id="clue" placeholder="One short clue" /><div class="hand">${hand.map((id) => cardButton(id)).join('')}</div>` : ''}
-    ${state.phase === 'play' && me.id !== state.storyteller ? `<div class="hand">${hand.map((id) => cardButton(id)).join('')}</div>` : ''}
-    ${state.phase === 'vote' && me.id !== state.storyteller ? `<div class="hand">${table.map((id) => cardButton(id, 'vote')).join('')}</div>` : ''}
-    ${state.phase === 'scored' ? `<div class="hand">${Object.entries(state.reveal || {}).map(([owner, id]) => `<div>${cardFace(id)}<small>${escapeHtml(name(owner))}</small></div>`).join('')}</div>${me.id === state.storyteller ? '<button id="next">Next round</button>' : ''}` : ''}
+    ${state.phase === 'clue' && me.id === state.storyteller ? `<input id="clue" placeholder="Clue" /><div class="hand">${hand.map((id) => cardButton(id)).join('')}</div>` : ''}
+    ${state.phase === 'clue' && me.id !== state.storyteller ? waitingFor([state.storyteller], name) : ''}
+    ${state.phase === 'play' && me.id !== state.storyteller && !playedIds.includes(me.id) ? `<div class="hand">${hand.map((id) => cardButton(id)).join('')}</div>` : ''}
+    ${state.phase === 'play' ? waitingFor(others.filter((id) => !playedIds.includes(id)), name) : ''}
+    ${state.phase === 'vote' ? `<div class="hand">${table.map((id) => me.id !== state.storyteller && voted[me.id] == null && id !== state.myCard ? cardButton(id, 'vote') : cardFace(id)).join('')}</div>` : ''}
+    ${state.phase === 'vote' ? waitingFor(others.filter((id) => voted[id] == null), name) : ''}
+    ${state.phase === 'scored' ? `<div class="hand">${Object.entries(state.reveal || {}).map(([owner, id]) => `<div>${cardFace(id)}<small>${escapeHtml(name(owner))}</small></div>`).join('')}</div>${me.id === state.storyteller ? '<button id="next">Next round</button>' : waitingFor([state.storyteller], name)}` : ''}
     ${state.phase === 'done' ? '<div class="banner">Short game over.</div>' : ''}
   `
 }
@@ -246,37 +351,50 @@ function dixitView(state, name) {
 function spyView(state, name) {
   const mineRole = state.privateRoles?.[me.id] || {}
   const left = Math.max(0, Math.ceil((state.duration - (now() - state.startedAt)) / 1000))
+  const accused = state.accusation?.target
+  const votedIds = state.votedIds || Object.keys(state.votes || {})
+  const voters = state.order.filter((id) => id !== accused)
   return `
     <h2>Spyfall</h2>
     <div class="timer">${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</div>
     <div class="panel secret">${mineRole.spy ? 'You are the spy.' : `${escapeHtml(mineRole.location || '')} · ${escapeHtml(mineRole.role || '')}`}</div>
-    ${state.phase === 'talk' ? `<div class="row">${state.order.filter((id) => id !== me.id).map((id) => `<button data-accuse="${id}" class="secondary">${escapeHtml(name(id))}</button>`).join('')}</div>${mineRole.spy ? `<input id="guess-loc" placeholder="Guess the location" /><button id="guess-loc-btn">Guess location</button>` : ''}` : ''}
-    ${state.phase === 'accused' ? `<div class="banner">${escapeHtml(name(state.accusation.by))} accuses ${escapeHtml(name(state.accusation.target))}.</div><div class="row"><button id="yes">Yes</button><button id="no" class="secondary">No</button></div>` : ''}
+    <div class="panel"><strong>Locations</strong><div class="locations">${locationNames().map((item) => `<div>${escapeHtml(item)}</div>`).join('')}</div></div>
+    ${state.phase === 'talk' ? `<div class="row">${state.order.filter((id) => id !== me.id).map((id) => `<button data-accuse="${id}" class="secondary">${escapeHtml(name(id))}</button>`).join('')}</div>${mineRole.spy ? `<select id="guess-loc">${locationNames().map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item)}</option>`).join('')}</select><button id="guess-loc-btn">Guess location</button>` : ''}` : ''}
+    ${state.phase === 'accused' ? `<div class="banner">${escapeHtml(name(state.accusation.by))} accuses ${escapeHtml(name(state.accusation.target))}.</div>${me.id !== accused && !votedIds.includes(me.id) ? '<div class="row"><button id="yes">Yes</button><button id="no" class="secondary">No</button></div>' : ''}${waitingFor(voters.filter((id) => !votedIds.includes(id)), name)}` : ''}
     ${state.phase === 'done' ? `<div class="banner">${state.winner === 'spy' ? 'The spy wins.' : 'The table wins.'} Location: ${escapeHtml(state.locationName || '')}. Spy: ${escapeHtml(name(state.spy))}.</div>` : ''}
   `
 }
 
 function waveView(state, name) {
   const showTarget = state.target != null
+  const locked = state.locked || Object.keys(state.guesses || {})
+  const others = state.order.filter((id) => id !== state.psychic)
   return `
     <h2>Wavelength · round ${state.round}/3</h2>
     ${scoreLine(state.scores, name)}
     <div class="panel">${escapeHtml(state.left)} ← ${showTarget ? state.target : '??'} → ${escapeHtml(state.right)}</div>
-    ${state.phase === 'clue' && me.id === state.psychic ? `<input id="clue" placeholder="Clue for the hidden number" /><button id="send-clue">Give clue</button>` : ''}
-    ${state.phase === 'guess' && me.id !== state.psychic ? `<p>Clue: <strong>${escapeHtml(state.clue)}</strong></p><input id="guess" type="range" min="0" max="100" value="50" /><button id="send-guess">Lock guess</button>` : ''}
-    ${state.phase === 'reveal' ? `<div class="banner">Target ${state.target}, guess ${state.guess}, ${state.points} points.</div>${me.id === state.psychic ? '<button id="next">Next</button>' : ''}` : ''}
+    ${state.phase === 'clue' && me.id === state.psychic ? `<input id="clue" placeholder="Clue" /><button id="send-clue">Give clue</button>` : ''}
+    ${state.phase === 'clue' && me.id !== state.psychic ? waitingFor([state.psychic], name) : ''}
+    ${state.phase === 'guess' ? `<p>Clue: <strong>${escapeHtml(state.clue)}</strong></p>` : ''}
+    ${state.phase === 'guess' && me.id !== state.psychic && !locked.includes(me.id) ? `<input id="guess" type="range" min="0" max="100" value="50" /><button id="send-guess">Lock guess</button>` : ''}
+    ${state.phase === 'guess' ? waitingFor(others.filter((id) => !locked.includes(id)), name) : ''}
+    ${state.phase === 'reveal' ? `<div class="banner">Target ${state.target}. ${others.map((id) => `${escapeHtml(name(id))} guessed ${state.guesses?.[id]} (${state.points?.[id] ?? 0})`).join('. ')}.</div>${me.id === state.psychic ? '<button id="next">Next</button>' : waitingFor([state.psychic], name)}` : ''}
     ${state.phase === 'done' ? '<div class="banner">Three short rounds done.</div>' : ''}
+    ${state.phase === 'guess' && locked.includes(me.id) ? '<p class="muted">Your guess is locked.</p>' : ''}
   `
 }
 
 function takeView(state, name) {
   const hand = state.hands?.[me.id] || []
+  const playedIds = state.playedIds || Object.keys(state.played || {})
   return `
     <h2>Take 5 · one round</h2>
     <p>${state.order.map((id) => `${escapeHtml(name(id))}: ${state.bulls[id]} bulls`).join(' · ')}</p>
     ${state.rows.map((row, index) => `<div>Row ${index + 1}: ${row.join(', ')}</div>`).join('')}
-    ${state.phase === 'play' ? `<div class="row">${hand.map((card) => `<button data-card="${card}">${card}</button>`).join('')}</div>` : ''}
+    ${state.phase === 'play' && !playedIds.includes(me.id) ? `<div class="row">${hand.map((card) => `<button data-card="${card}">${card}</button>`).join('')}</div>` : ''}
+    ${state.phase === 'play' ? waitingFor(state.order.filter((id) => !playedIds.includes(id)), name) : ''}
     ${state.phase === 'choose' && me.id === state.chooser ? `<p>No row fits ${state.pendingCard}. Take a row.</p><div class="row">${state.rows.map((_, index) => `<button data-row="${index}">Row ${index + 1}</button>`).join('')}</div>` : ''}
+    ${state.phase === 'choose' && me.id !== state.chooser ? waitingFor([state.chooser], name) : ''}
     ${state.phase === 'done' ? '<div class="banner">Lowest bulls wins the short round.</div>' : ''}
   `
 }
@@ -288,21 +406,24 @@ function unoView(state, name) {
   return `
     <h2>Color shed</h2>
     <p>Turn: ${escapeHtml(name(turn))}. Color: ${state.currentColor}. Top: ${top.color} ${top.value}</p>
-    <div class="row">${hand.map((card) => `<button class="uno" style="background:${card.color === 'wild' ? '#222' : card.color}" data-card="${card.id}">${card.value}</button>`).join('')}</div>
-    ${me.id === turn && state.phase === 'play' ? '<button id="draw" class="secondary">Draw</button>' : ''}
+    ${me.id === turn && state.phase === 'play' ? `<div class="row">${hand.map((card) => `<button class="uno" style="background:${card.color === 'wild' ? '#222' : card.color}" data-card="${card.id}">${card.value}</button>`).join('')}</div><button id="draw" class="secondary">Draw</button>` : waitingFor(state.phase === 'play' ? [turn] : [], name)}
     ${state.phase === 'done' ? `<div class="banner">${escapeHtml(name(state.winner))} is out.</div>` : ''}
   `
 }
 
 function cahView(state, name) {
   const hand = state.hands?.[me.id] || []
+  const playedIds = state.playedIds || Object.keys(state.played || {})
+  const others = state.order.filter((id) => id !== state.judge)
   return `
     <h2>Cards against · round ${state.round}/${state.maxRounds}</h2>
     <div class="panel"><strong>${escapeHtml(state.black.text)}</strong><br>Judge: ${escapeHtml(name(state.judge))}</div>
     ${scoreLine(state.scores, name)}
-    ${state.phase === 'play' && me.id !== state.judge ? `<div class="stack">${hand.map((card) => `<button data-card="${escapeHtml(card)}">${escapeHtml(card)}</button>`).join('')}</div>` : ''}
+    ${state.phase === 'play' && me.id !== state.judge && !playedIds.includes(me.id) ? `<div class="stack">${hand.map((card) => `<button data-card="${escapeHtml(card)}">${escapeHtml(card)}</button>`).join('')}</div>` : ''}
+    ${state.phase === 'play' ? waitingFor(others.filter((id) => !playedIds.includes(id)), name) : ''}
     ${state.phase === 'judge' && me.id === state.judge ? `<div class="stack">${(state.table || []).map((card) => `<button data-pick="${escapeHtml(card)}">${escapeHtml(card)}</button>`).join('')}</div>` : ''}
-    ${state.phase === 'reveal' ? `<div class="banner">Winning card: ${escapeHtml(state.winnerCard)}</div>${me.id === state.judge ? '<button id="next">Next</button>' : ''}` : ''}
+    ${state.phase === 'judge' && me.id !== state.judge ? waitingFor([state.judge], name) : ''}
+    ${state.phase === 'reveal' ? `<div class="banner">Winning card: ${escapeHtml(state.winnerCard)}</div>${me.id === state.judge ? '<button id="next">Next</button>' : waitingFor([state.judge], name)}` : ''}
     ${state.phase === 'done' ? '<div class="banner">Short set finished.</div>' : ''}
   `
 }
@@ -311,12 +432,13 @@ function drawView(state, name) {
   const drawer = state.order[state.drawerIndex]
   const mineDraw = me.id === drawer
   const word = mineDraw ? state.word : `${(state.word || '?')[0] || '?'}`
+  const guessed = Boolean(state.guesses?.[me.id])
   return `
     <h2>Draw and guess</h2>
     <p>${escapeHtml(name(drawer))} is drawing. ${mineDraw ? `Word: ${escapeHtml(state.word || '')}` : `Word starts with ${escapeHtml(word)}`}</p>
     ${scoreLine(state.scores, name)}
     <div class="canvas-wrap"><canvas id="pad" width="640" height="360"></canvas></div>
-    ${mineDraw ? '<p class="muted">Draw with a finger.</p><button id="next">Next drawer</button>' : `<input id="guess" placeholder="Guess" /><button id="send-guess">Guess</button>`}
+    ${mineDraw ? '<button id="next">Next drawer</button>' : guessed ? '<p class="muted">You already guessed the word.</p>' : `<input id="guess" placeholder="Guess" /><button id="send-guess">Guess</button>`}
     ${state.phase === 'done' ? '<div class="banner">Everyone drew once.</div>' : ''}
   `
 }
@@ -326,49 +448,56 @@ function phoneView(state, name) {
     return `<h2>Drawing telephone</h2>${Object.entries(state.books || {}).map(([owner, book]) => `<div class="panel"><strong>${escapeHtml(name(owner))}</strong>${book.map((entry) => `<p>${entry.drawing ? `<img alt="" src="${entry.drawing}" style="max-width:100%" />` : escapeHtml(entry.text || '')}</p>`).join('')}</div>`).join('')}`
   }
   const prompt = state.prompt || {}
+  const submitted = Boolean(state.inbox?.[me.id])
+  const waiting = state.order.filter((id) => !state.inbox?.[id])
   return `
     <h2>Drawing telephone · step ${state.step + 1}</h2>
-    ${state.phase === 'draw' ? `<p>${escapeHtml(prompt.text || '')}</p><div class="canvas-wrap"><canvas id="pad" width="640" height="360"></canvas></div><button id="send-drawing">Pass drawing</button>` : `<p>Guess the drawing.</p>${prompt.drawing ? `<img alt="" src="${prompt.drawing}" style="max-width:100%" />` : ''}<input id="guess" /><button id="send-guess">Pass guess</button>`}
+    ${submitted ? '<p class="muted">You already sent this step.</p>' : state.phase === 'draw' ? `<p>${escapeHtml(prompt.text || '')}</p><div class="canvas-wrap"><canvas id="pad" width="640" height="360"></canvas></div><button id="send-drawing">Pass drawing</button>` : `<p>Guess the drawing.</p>${prompt.drawing ? `<img alt="" src="${prompt.drawing}" style="max-width:100%" />` : ''}<input id="guess" /><button id="send-guess">Pass guess</button>`}
+    ${waitingFor(waiting, name)}
   `
 }
 
 function justView(state, name) {
   const guesser = state.order[state.guesserIndex]
   const clues = state.phase === 'guess' || state.phase === 'reveal' || state.phase === 'done' ? (state.last?.clues || visibleClues({ clues: state.clues || {} })) : []
+  const cluedIds = state.cluedIds || Object.keys(state.clues || {})
+  const others = state.order.filter((id) => id !== guesser)
   return `
     <h2>Just One</h2>
     <p>Guesser: ${escapeHtml(name(guesser))}. Score ${state.score}/5.</p>
-    ${me.id !== guesser && state.phase === 'clue' ? `<div class="secret">${escapeHtml(state.secretWord || '')}</div><input id="clue" placeholder="One word" /><button id="send-clue">Send clue</button>` : ''}
+    ${me.id !== guesser && state.phase === 'clue' && !cluedIds.includes(me.id) ? `<div class="secret">${escapeHtml(state.secretWord || '')}</div><input id="clue" placeholder="One word" /><button id="send-clue">Send clue</button>` : ''}
     ${me.id === guesser && state.phase === 'clue' ? '<p>Look away while the others write clues.</p>' : ''}
+    ${state.phase === 'clue' ? waitingFor(others.filter((id) => !cluedIds.includes(id)), name) : ''}
     ${state.phase === 'guess' && me.id === guesser ? `<p>${(state.visible || []).map(escapeHtml).join(', ') || 'Every clue cancelled.'}</p><input id="guess" /><button id="send-guess">Guess</button>` : ''}
-    ${state.phase === 'guess' && me.id !== guesser ? `<p>Clues: ${(state.visible || []).map(escapeHtml).join(', ') || 'Every clue cancelled.'}</p>` : ''}
+    ${state.phase === 'guess' && me.id !== guesser ? `<p>Clues: ${(state.visible || []).map(escapeHtml).join(', ') || 'Every clue cancelled.'}</p>${waitingFor([guesser], name)}` : ''}
     ${state.phase === 'reveal' ? `<div class="banner">Word: ${escapeHtml(state.last?.word || '')}. Guess: ${escapeHtml(state.last?.guess || '')}.</div><button id="next">Next word</button>` : ''}
     ${state.phase === 'done' ? '<div class="banner">Short word list finished.</div>' : ''}
   `
 }
 
-function guessClues(state) {
-  return state.last?.clues || []
-}
-
 function codeView(state, name) {
   const master = state.spymasters[state.turn] === me.id
+  const canGuess = state.phase === 'guess' && state.teams[state.turn].includes(me.id) && !master
   return `
     <h2>Codenames · ${state.turn}</h2>
     <p>Red left ${state.score.red}. Blue left ${state.score.blue}. ${state.clue ? `Clue ${escapeHtml(state.clue.word)} ${state.clue.count}` : ''}</p>
-    <div class="board">${state.board.map((card, index) => `<button class="tile ${card.type || ''} ${card.revealed ? 'revealed' : ''}" data-index="${index}">${escapeHtml(card.word)}</button>`).join('')}</div>
+    <div class="board">${state.board.map((card, index) => `<button class="tile ${card.type || ''} ${card.revealed ? 'revealed' : ''}" data-index="${index}" ${canGuess && !card.revealed ? '' : 'disabled'}>${escapeHtml(card.word)}</button>`).join('')}</div>
     ${state.phase === 'clue' && master ? `<input id="clue" placeholder="Clue" /><input id="count" type="number" min="1" max="9" value="1" /><button id="send-clue">Give clue</button>` : ''}
-    ${state.phase === 'guess' && state.teams[state.turn].includes(me.id) && !master ? '<button id="pass" class="secondary">End guessing</button>' : ''}
+    ${state.phase === 'clue' && !master ? waitingFor([state.spymasters[state.turn]], name) : ''}
+    ${canGuess ? '<button id="pass" class="secondary">End guessing</button>' : ''}
     ${state.phase === 'done' ? `<div class="banner">${state.winner} wins.</div>` : ''}
     <p class="muted">Spymasters: ${escapeHtml(name(state.spymasters.red))} / ${escapeHtml(name(state.spymasters.blue))}</p>
   `
 }
 
 function herdView(state, name) {
+  const answeredIds = state.answeredIds || Object.keys(state.answers || {})
   return `
     <h2>Herd mentality</h2>
     <p>${state.order.map((id) => `${escapeHtml(name(id))}: ${state.cows[id]} cows`).join(' · ')}</p>
-    ${state.phase === 'answer' ? `<div class="panel">${escapeHtml(state.questions[state.index])}</div><input id="answer" placeholder="The popular answer" /><button id="send-answer">Lock answer</button>` : ''}
+    ${state.phase === 'answer' ? `<div class="panel">${escapeHtml(state.questions[state.index])}</div>` : ''}
+    ${state.phase === 'answer' && !answeredIds.includes(me.id) ? `<input id="answer" placeholder="Your answer" /><button id="send-answer">Lock answer</button>` : ''}
+    ${state.phase === 'answer' ? waitingFor(state.order.filter((id) => !answeredIds.includes(id)), name) : ''}
     ${state.phase === 'reveal' ? `<div class="panel">${Object.entries(state.last.answers).map(([id, answer]) => `<div>${escapeHtml(name(id))}: ${escapeHtml(answer)}</div>`).join('')}</div><button id="next">Next</button>` : ''}
     ${state.phase === 'done' ? '<div class="banner">Fewest cows wins the short game.</div>' : ''}
   `
@@ -383,11 +512,11 @@ function cardButton(id, mode = 'play') {
 }
 
 function cardFace(id) {
-  return `<div class="card-face" style="background:${cardStyle(id)}">Picture ${id}</div>`
+  return `<div class="card-face">${cardSvg(id)}</div>`
 }
 
 function footer() {
-  return `<footer>Unofficial fan rules. Picture cards are original patterns, not Dixit art. Cards Against Humanity text is CC BY-NC-SA. This site is non-commercial. <a href="./licenses/NOTICES.md">Credits</a></footer>`
+  return `<footer>Unofficial fan rules. Picture cards are original illustrations, not Dixit art. Cards Against Humanity text is CC BY-NC-SA. This site is non-commercial. <a href="./licenses/NOTICES.md">Credits</a></footer>`
 }
 
 function bind() {
@@ -423,8 +552,20 @@ function value(selector) {
 
 async function createRoom() {
   const name = value('#name') || 'Player'
+  const password = value('#password')
   me.name = name
   localStorage.setItem('party-name', name)
+  homeError = ''
+  if (!password) {
+    homeError = 'Enter the room password.'
+    render(true)
+    return
+  }
+  if (!me.id) {
+    homeError = 'Still connecting. Try again in a moment.'
+    render(true)
+    return
+  }
   const id = roomCode()
   const next = {
     id,
@@ -435,11 +576,18 @@ async function createRoom() {
     statePublic: null,
     updatedAt: Date.now()
   }
+  try {
+    await backend.createRoom(next, password)
+  } catch (error) {
+    homeError = 'Could not create a room. Check the password.'
+    render(true)
+    return
+  }
   location.hash = `room-${id}`
   screen = 'room'
   room = next
-  await backend.writeRoom(next)
   enterRoom(id)
+  render(true)
 }
 
 async function joinRoom() {
@@ -450,6 +598,7 @@ async function joinRoom() {
   location.hash = `room-${code}`
   screen = 'room'
   enterRoom(code)
+  render(true)
 }
 
 async function begin(gameId) {

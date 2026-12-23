@@ -78,9 +78,12 @@ function startDixit(ids) {
 function reduceDixit(state, action) {
   const { type, playerId } = action
   if (type === 'CLUE' && playerId === state.storyteller && state.phase === 'clue') {
-    state.clue = action.clue.trim()
-    state.played[playerId] = Number(action.card)
-    state.hands[playerId] = state.hands[playerId].filter((c) => c !== Number(action.card))
+    const clue = String(action.clue || '').trim()
+    const card = Number(action.card)
+    if (!clue || !state.hands[playerId]?.includes(card)) return state
+    state.clue = clue
+    state.played[playerId] = card
+    state.hands[playerId] = state.hands[playerId].filter((c) => c !== card)
     state.phase = 'play'
   }
   if (type === 'PLAY' && state.phase === 'play' && playerId !== state.storyteller) {
@@ -91,7 +94,7 @@ function reduceDixit(state, action) {
     }
     if (Object.keys(state.played).length === state.order.length) state.phase = 'vote'
   }
-  if (type === 'VOTE' && state.phase === 'vote' && playerId !== state.storyteller) {
+  if (type === 'VOTE' && state.phase === 'vote' && playerId !== state.storyteller && state.votes[playerId] == null) {
     const card = Number(action.card)
     if (state.played[playerId] !== card && Object.values(state.played).includes(card)) state.votes[playerId] = card
     if (Object.keys(state.votes).length === state.order.length - 1) scoreDixit(state)
@@ -159,21 +162,28 @@ function startSpyfall(ids) {
     startedAt: now(),
     duration: 6 * 60 * 1000,
     accusation: null,
+    votes: {},
     winner: null
   }
 }
 
 function reduceSpyfall(state, action) {
-  if (action.type === 'ACCUSE' && state.phase === 'talk') {
+  if (action.type === 'TIMEOUT' && state.phase !== 'done' && now() - state.startedAt >= state.duration) {
+    state.winner = 'spy'
+    state.phase = 'done'
+    return state
+  }
+  if (action.type === 'ACCUSE' && state.phase === 'talk' && action.target && action.target !== action.playerId) {
     state.accusation = { by: action.playerId, target: action.target }
+    state.votes = {}
     state.phase = 'accused'
   }
-  if (action.type === 'VOTE_ACCUSE' && state.phase === 'accused') {
-    state.votes = state.votes || {}
-    state.votes[action.playerId] = action.yes
-    if (Object.keys(state.votes).length === state.order.length) {
-      const yes = Object.values(state.votes).filter(Boolean).length
-      if (yes > state.order.length / 2) {
+  if (action.type === 'VOTE_ACCUSE' && state.phase === 'accused' && action.playerId !== state.accusation.target && state.votes[action.playerId] == null) {
+    state.votes[action.playerId] = Boolean(action.yes)
+    const voters = state.order.filter((id) => id !== state.accusation.target)
+    if (voters.every((id) => state.votes[id] != null)) {
+      const yes = voters.filter((id) => state.votes[id]).length
+      if (yes > voters.length / 2) {
         state.winner = state.accusation.target === state.spy ? 'players' : 'spy'
         state.phase = 'done'
       } else {
@@ -206,22 +216,38 @@ function startWavelength(ids) {
 
 function nextSpectrum() {
   const pair = pick(spectra.basic || spectra)
-  return { left: pair[0], right: pair[1], target: Math.floor(Math.random() * 81) + 10, clue: '', guess: null }
+  return { left: pair[0], right: pair[1], target: Math.floor(Math.random() * 81) + 10, clue: '', guesses: {}, points: {} }
+}
+
+function wavePoints(guess, target) {
+  const delta = Math.abs(guess - target)
+  return delta <= 5 ? 4 : delta <= 12 ? 3 : delta <= 20 ? 2 : 0
 }
 
 function reduceWavelength(state, action) {
   if (action.type === 'CLUE' && action.playerId === state.psychic && state.phase === 'clue') {
-    state.clue = action.clue.trim()
+    const clue = String(action.clue || '').trim()
+    if (!clue) return state
+    state.clue = clue
     state.phase = 'guess'
   }
-  if (action.type === 'GUESS' && action.playerId !== state.psychic && state.phase === 'guess') {
-    state.guess = Number(action.value)
-    const delta = Math.abs(state.guess - state.target)
-    const points = delta <= 5 ? 4 : delta <= 12 ? 3 : delta <= 20 ? 2 : 0
-    state.order.forEach((id) => { if (id !== state.psychic) state.scores[id] += points })
-    if (points >= 3) state.scores[state.psychic] += 1
-    state.points = points
-    state.phase = 'reveal'
+  if (action.type === 'GUESS' && action.playerId !== state.psychic && state.phase === 'guess' && state.guesses[action.playerId] == null) {
+    const value = Number(action.value)
+    if (!Number.isFinite(value)) return state
+    state.guesses[action.playerId] = Math.max(0, Math.min(100, value))
+    const others = state.order.filter((id) => id !== state.psychic)
+    if (others.every((id) => state.guesses[id] != null)) {
+      state.points = {}
+      let psychicScores = false
+      others.forEach((id) => {
+        const points = wavePoints(state.guesses[id], state.target)
+        state.points[id] = points
+        state.scores[id] += points
+        if (points >= 3) psychicScores = true
+      })
+      if (psychicScores) state.scores[state.psychic] += 1
+      state.phase = 'reveal'
+    }
   }
   if (action.type === 'NEXT' && action.playerId === state.psychic && state.phase === 'reveal') {
     if (state.round >= state.maxRounds) {
@@ -264,7 +290,7 @@ function bull(card) {
 }
 
 function reduceTake5(state, action) {
-  if (action.type === 'PLAY' && state.phase === 'play' && state.hands[action.playerId]?.includes(Number(action.card))) {
+  if (action.type === 'PLAY' && state.phase === 'play' && !state.played[action.playerId] && state.hands[action.playerId]?.includes(Number(action.card))) {
     state.played[action.playerId] = Number(action.card)
     state.hands[action.playerId] = state.hands[action.playerId].filter((c) => c !== Number(action.card))
     if (Object.keys(state.played).length === state.order.length) resolveTake5(state)
@@ -427,8 +453,8 @@ function startCah(ids) {
 }
 
 function reduceCah(state, action) {
-  if (action.type === 'PLAY' && state.phase === 'play' && action.playerId !== state.judge) {
-    if (state.hands[action.playerId]?.includes(action.card) && !state.played[action.playerId]) {
+  if (action.type === 'PLAY' && state.phase === 'play' && action.playerId !== state.judge && !state.played[action.playerId]) {
+    if (state.hands[action.playerId]?.includes(action.card)) {
       state.played[action.playerId] = action.card
       state.hands[action.playerId] = state.hands[action.playerId].filter((card) => card !== action.card)
     }
@@ -565,7 +591,7 @@ function startJustOne(ids) {
 
 function reduceJustOne(state, action) {
   const guesser = state.order[state.guesserIndex]
-  if (action.type === 'CLUE' && action.playerId !== guesser && state.phase === 'clue') {
+  if (action.type === 'CLUE' && action.playerId !== guesser && state.phase === 'clue' && !state.clues[action.playerId]) {
     const clue = normalizeAnswer(action.clue)
     if (clue && clue !== normalizeAnswer(state.words[state.wordIndex])) state.clues[action.playerId] = action.clue.trim()
     if (Object.keys(state.clues).length === state.order.length - 1) state.phase = 'guess'
@@ -626,8 +652,11 @@ function startCodenames(ids) {
 function reduceCodenames(state, action) {
   const master = state.spymasters[state.turn]
   if (action.type === 'CLUE' && state.phase === 'clue' && action.playerId === master) {
-    state.clue = { word: action.word.trim(), count: Number(action.count) }
-    state.guessesLeft = Number(action.count) + 1
+    const word = String(action.word || '').trim()
+    const count = Number(action.count)
+    if (!word || !Number.isFinite(count) || count < 1) return state
+    state.clue = { word, count }
+    state.guessesLeft = count + 1
     state.phase = 'guess'
   }
   if (action.type === 'GUESS' && state.phase === 'guess' && action.playerId !== master && state.teams[state.turn].includes(action.playerId)) {
@@ -674,8 +703,10 @@ function startHerd(ids) {
 }
 
 function reduceHerd(state, action) {
-  if (action.type === 'ANSWER' && state.phase === 'answer') {
-    state.answers[action.playerId] = action.text.trim()
+  if (action.type === 'ANSWER' && state.phase === 'answer' && !state.answers[action.playerId]) {
+    const text = String(action.text || '').trim()
+    if (!text) return state
+    state.answers[action.playerId] = text
     if (Object.keys(state.answers).length === state.order.length) scoreHerd(state)
   }
   if (action.type === 'NEXT' && state.phase === 'reveal') {
@@ -706,6 +737,10 @@ function scoreHerd(state) {
 
 export function cardStyle(id) {
   return palette(id)
+}
+
+export function locationNames() {
+  return locations.map((location) => location.name)
 }
 
 export function maskWord(word, guesses) {

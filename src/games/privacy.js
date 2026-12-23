@@ -27,6 +27,7 @@ export function mergeView(publicState, privateSlice, playerId) {
   if (view.game === 'dixit' || view.game === 'take5' || view.game === 'uno' || view.game === 'cah') {
     view.hands = { [playerId]: privateSlice.hand || [] }
   }
+  if (view.game === 'dixit' && privateSlice.card != null) view.myCard = privateSlice.card
   if (view.game === 'spyfall') {
     view.privateRoles = { [playerId]: privateSlice.role }
   }
@@ -42,7 +43,7 @@ export function mergeView(publicState, privateSlice, playerId) {
 }
 
 function privateSlice(state, playerId) {
-  if (state.game === 'dixit') return { hand: state.hands[playerId] || [] }
+  if (state.game === 'dixit') return { hand: state.hands[playerId] || [], card: state.played?.[playerId] || null }
   if (state.game === 'take5') return { hand: state.hands[playerId] || [] }
   if (state.game === 'uno') return { hand: state.hands[playerId] || [] }
   if (state.game === 'cah') return { hand: state.hands[playerId] || [] }
@@ -110,14 +111,40 @@ function publicSlice(state) {
   if (pub.game === 'drawphone' && pub.phase !== 'done') {
     delete pub.books
   }
+  if (pub.game === 'dixit' && (pub.phase === 'clue' || pub.phase === 'play')) {
+    pub.playedIds = Object.keys(pub.played || {})
+    delete pub.played
+  }
   if (pub.game === 'dixit' && pub.phase === 'vote') {
     pub.table = Object.values(pub.played)
+    delete pub.played
+  }
+  if (pub.game === 'cah' && pub.phase === 'play') {
+    pub.playedIds = Object.keys(pub.played || {})
     delete pub.played
   }
   if (pub.game === 'cah' && pub.phase === 'judge') {
     pub.table = Object.values(pub.played)
     delete pub.played
   }
-  if (pub.game === 'herd' && pub.phase === 'answer') delete pub.answers
+  if (pub.game === 'take5' && pub.phase === 'play') {
+    pub.playedIds = Object.keys(pub.played || {})
+    delete pub.played
+  }
+  if (pub.game === 'wavelength' && pub.phase === 'guess') {
+    pub.locked = Object.keys(pub.guesses || {})
+    delete pub.guesses
+  }
+  if (pub.game === 'spyfall' && pub.phase === 'accused') {
+    pub.votedIds = Object.keys(pub.votes || {})
+    delete pub.votes
+  }
+  if (pub.game === 'herd' && pub.phase === 'answer') {
+    pub.answeredIds = Object.keys(pub.answers || {})
+    delete pub.answers
+  }
+  if (pub.game === 'justone' && pub.phase === 'clue') {
+    pub.cluedIds = Object.keys(state.clues || {})
+  }
   return pub
 }

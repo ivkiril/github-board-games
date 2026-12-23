@@ -33,8 +33,46 @@ alter table room_private enable row level security;
 alter table room_secrets enable row level security;
 alter table room_intents enable row level security;
 
+create extension if not exists pgcrypto;
+
+create table if not exists site_secret (
+  id integer primary key default 1 check (id = 1),
+  password_hash text not null
+);
+
+alter table site_secret enable row level security;
+revoke all on table site_secret from public, anon, authenticated;
+
+create or replace function public.create_room(
+  p_id text,
+  p_password text,
+  p_host_seen_at bigint,
+  p_players jsonb,
+  p_updated_at bigint
+) returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  stored text;
+begin
+  if auth.uid() is null then
+    raise exception 'not signed in';
+  end if;
+  select password_hash into stored from site_secret where id = 1;
+  if stored is null or crypt(p_password, stored) is distinct from stored then
+    raise exception 'wrong password';
+  end if;
+  insert into rooms (id, host_id, host_seen_at, players, game_id, state_public, updated_at)
+  values (p_id, auth.uid()::text, p_host_seen_at, p_players, null, null, p_updated_at);
+end;
+$$;
+
+revoke all on function public.create_room(text, text, bigint, jsonb, bigint) from public;
+grant execute on function public.create_room(text, text, bigint, jsonb, bigint) to authenticated;
+
 create policy rooms_read on rooms for select to authenticated using (true);
-create policy rooms_insert on rooms for insert to authenticated with check (host_id = auth.uid()::text);
 create policy rooms_update on rooms for update to authenticated
   using (true)
   with check (players ? auth.uid()::text);
@@ -90,7 +128,9 @@ create policy intents_delete on room_intents for delete to authenticated using (
   exists (select 1 from rooms where rooms.id = room_id and rooms.host_id = auth.uid()::text)
 );
 
-grant select, insert, update, delete on rooms, room_private, room_secrets, room_intents to authenticated;
+grant select, update, delete on rooms to authenticated;
+grant select, insert, update, delete on room_private, room_secrets, room_intents to authenticated;
+revoke insert on rooms from authenticated, anon, public;
 
 alter publication supabase_realtime add table rooms;
 alter publication supabase_realtime add table room_private;

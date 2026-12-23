@@ -44,6 +44,12 @@ export function localBackend() {
     watchRoom(roomId, onChange) {
       return watch((store) => store.rooms[roomId] || null, onChange)
     },
+    async createRoom(room, password) {
+      if (!String(password || '').trim()) throw new Error('Enter the room password.')
+      const store = load()
+      store.rooms[room.id] = room
+      save(store)
+    },
     async writeRoom(room) {
       const store = load()
       store.rooms[room.id] = room
