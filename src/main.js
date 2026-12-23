@@ -32,6 +32,7 @@ let lastMineKey = ''
 let lastScreen = ''
 let timeoutSent = false
 let intentsDirty = false
+let seenIntents = new Set()
 
 boot()
 
@@ -67,6 +68,8 @@ function clearWatch() {
   clearInterval(heartbeat)
   pendingIntents = []
   timeoutSent = false
+  intentsDirty = false
+  seenIntents = new Set()
 }
 
 function roomFingerprint(next) {
@@ -167,6 +170,7 @@ async function applyIntents(intents) {
     let changedPlayers = false
     let changedGame = false
     for (const intent of intents) {
+      if (seenIntents.has(intent.id)) continue
       if (intent.action?.type === 'JOIN') {
         if (!room.players[intent.playerId] && Object.keys(room.players).length < 10) {
           room.players[intent.playerId] = {
@@ -177,12 +181,15 @@ async function applyIntents(intents) {
           }
           changedPlayers = true
         }
+        seenIntents.add(intent.id)
         await backend.deleteIntent(room.id, intent.id)
       } else if (!room.gameId) {
+        seenIntents.add(intent.id)
         await backend.deleteIntent(room.id, intent.id)
       } else if (state) {
         state = reduceGame(state, { ...intent.action, playerId: intent.playerId })
         changedGame = true
+        seenIntents.add(intent.id)
         await backend.deleteIntent(room.id, intent.id)
       }
     }
