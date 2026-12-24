@@ -1,4 +1,5 @@
 import { shuffle, pick, normalizeAnswer, now } from '../util.js'
+import { matchesCanonical } from '../i18n.js'
 import locations from '../data/spyfall-locations.json' with { type: 'json' }
 import spectra from '../data/wavelength-spectra.json' with { type: 'json' }
 import justWords from '../data/justone-words.json' with { type: 'json' }
@@ -195,7 +196,7 @@ function reduceSpyfall(state, action) {
   }
   if (action.type === 'GUESS' && action.playerId === state.spy && state.phase === 'talk') {
     state.guess = action.location
-    state.winner = normalizeAnswer(action.location) === normalizeAnswer(state.locationName) ? 'spy' : 'players'
+    state.winner = matchesCanonical(action.location, state.locationName) ? 'spy' : 'players'
     state.phase = 'done'
   }
   return state
@@ -511,7 +512,7 @@ function reduceSkribbl(state, action) {
     state.strokes.pop()
   }
   if (action.type === 'GUESS' && action.playerId !== drawer && state.phase === 'draw') {
-    if (normalizeAnswer(action.text) === normalizeAnswer(state.word) && !state.guesses[action.playerId]) {
+    if (matchesCanonical(action.text, state.word) && !state.guesses[action.playerId]) {
       const elapsed = now() - state.startedAt
       const points = Math.max(1, 5 - Math.floor(elapsed / 10000))
       state.guesses[action.playerId] = points
@@ -596,12 +597,12 @@ function reduceJustOne(state, action) {
   const guesser = state.order[state.guesserIndex]
   if (action.type === 'CLUE' && action.playerId !== guesser && state.phase === 'clue' && !state.clues[action.playerId]) {
     const clue = normalizeAnswer(action.clue)
-    if (clue && clue !== normalizeAnswer(state.words[state.wordIndex])) state.clues[action.playerId] = action.clue.trim()
+    if (clue && !matchesCanonical(action.clue, state.words[state.wordIndex])) state.clues[action.playerId] = action.clue.trim()
     if (Object.keys(state.clues).length === state.order.length - 1) state.phase = 'guess'
   }
   if (action.type === 'GUESS' && action.playerId === guesser && state.phase === 'guess') {
     const valid = visibleClues(state)
-    if (normalizeAnswer(action.guess) === normalizeAnswer(state.words[state.wordIndex])) state.score += 1
+    if (matchesCanonical(action.guess, state.words[state.wordIndex])) state.score += 1
     state.last = { word: state.words[state.wordIndex], guess: action.guess, clues: valid }
     state.phase = 'reveal'
   }

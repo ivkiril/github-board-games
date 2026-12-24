@@ -34,7 +34,7 @@ export function firebaseBackend(config) {
       return onSnapshot(doc(db, 'rooms', roomId), (snap) => onChange(snap.exists() ? snap.data() : null))
     },
     async createRoom(room, password) {
-      if (!String(password || '').trim()) throw new Error('Enter the room password.')
+      if (!String(password || '').trim()) throw new Error('home.needPassword')
       await setDoc(doc(db, 'rooms', room.id), room)
     },
     async writeRoom(room) {

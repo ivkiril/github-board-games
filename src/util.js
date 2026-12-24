@@ -38,7 +38,7 @@ export function normalizeAnswer(value) {
   return String(value || '')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '')
 }
 
 export function now() {

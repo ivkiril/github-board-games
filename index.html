@@ -10,10 +10,25 @@
   <body>
     <div id="app"></div>
     <script>
+      function bootLang() {
+        try {
+          var saved = localStorage.getItem('party-lang')
+          if (saved === 'bg' || saved === 'en') return saved
+        } catch (error) {}
+        var nav = String(navigator.language || '')
+        return nav.toLowerCase().indexOf('bg') === 0 ? 'bg' : 'en'
+      }
+      function bootText(kind) {
+        var bg = bootLang() === 'bg'
+        document.documentElement.lang = bootLang()
+        if (kind === 'title') return bg ? 'Телефонни парти игри' : 'Phone Party Games'
+        return bg ? 'Страницата не можа да се зареди.' : 'The page failed to load.'
+      }
+      document.title = bootText('title')
       function showBootError(message) {
         var app = document.getElementById('app')
         if (app && !app.childNodes.length) {
-          app.textContent = message || 'The page failed to load.'
+          app.textContent = message || bootText('fail')
         }
       }
       window.addEventListener('error', function (event) {
@@ -21,7 +36,7 @@
       })
       window.addEventListener('unhandledrejection', function (event) {
         var reason = event.reason
-        showBootError(reason && reason.message ? reason.message : 'The page failed to load.')
+        showBootError(reason && reason.message ? reason.message : bootText('fail'))
       })
     </script>
     <script type="module" src="/src/main.js"></script>
