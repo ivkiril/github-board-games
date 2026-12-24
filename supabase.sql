@@ -5,8 +5,13 @@ create table if not exists rooms (
   players jsonb not null,
   game_id text,
   state_public jsonb,
+  scores jsonb not null default '{}'::jsonb,
+  starter_id text,
   updated_at bigint not null
 );
+
+alter table rooms add column if not exists scores jsonb not null default '{}'::jsonb;
+alter table rooms add column if not exists starter_id text;
 
 create table if not exists room_private (
   room_id text not null references rooms(id) on delete cascade,
@@ -48,7 +53,9 @@ create or replace function public.create_room(
   p_password text,
   p_host_seen_at bigint,
   p_players jsonb,
-  p_updated_at bigint
+  p_updated_at bigint,
+  p_scores jsonb default '{}'::jsonb,
+  p_starter_id text default null
 ) returns void
 language plpgsql
 security definer
@@ -64,13 +71,14 @@ begin
   if stored is null or extensions.crypt(p_password, stored) is distinct from stored then
     raise exception 'wrong password';
   end if;
-  insert into rooms (id, host_id, host_seen_at, players, game_id, state_public, updated_at)
-  values (p_id, auth.uid()::text, p_host_seen_at, p_players, null, null, p_updated_at);
+  insert into rooms (id, host_id, host_seen_at, players, game_id, state_public, scores, starter_id, updated_at)
+  values (p_id, auth.uid()::text, p_host_seen_at, p_players, null, null, coalesce(p_scores, '{}'::jsonb), p_starter_id, p_updated_at);
 end;
 $$;
 
-revoke all on function public.create_room(text, text, bigint, jsonb, bigint) from public;
-grant execute on function public.create_room(text, text, bigint, jsonb, bigint) to authenticated;
+drop function if exists public.create_room(text, text, bigint, jsonb, bigint);
+revoke all on function public.create_room(text, text, bigint, jsonb, bigint, jsonb, text) from public;
+grant execute on function public.create_room(text, text, bigint, jsonb, bigint, jsonb, text) to authenticated;
 
 create policy rooms_read on rooms for select to authenticated using (true);
 create policy rooms_update on rooms for update to authenticated

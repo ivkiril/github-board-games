@@ -1,15 +1,18 @@
+import qrcode from 'qrcode-generator'
 import { gamesForCount, GAMES, rulesFor, gameName, gameBlurb } from './catalog.js'
 import { localBackend } from './net/local.js'
 import { firebaseBackend } from './net/firebase.js'
 import { supabaseBackend } from './net/supabase.js'
 import { startGame, reduceGame, visibleClues, locationNames } from './games/engine.js'
 import { splitState, mergeView } from './games/privacy.js'
+import { ensureSession, rotatePlayers, nextStarterId, addSessionScores, sessionPoints } from './games/session.js'
 import { roomCode, uid, playerList, escapeHtml, now } from './util.js'
 import { t, getLang, setLang, content, contentUpper, locationLabel, roleLabel, parseUnoColor, knownError, applyDocumentLang } from './i18n.js'
 import firebaseConfig from './firebase-config.js'
 import supabaseConfig from './supabase-config.js'
 import locations from './data/spyfall-locations.json' with { type: 'json' }
 
+const SITE_URL = 'https://ivkiril.github.io/github-board-games/'
 const app = document.querySelector('#app')
 const backend = supabaseConfig
   ? supabaseBackend(supabaseConfig)
@@ -87,6 +90,8 @@ function roomFingerprint(next) {
     hostId: next.hostId,
     gameId: next.gameId,
     statePublic: next.statePublic,
+    scores: next.scores,
+    starterId: next.starterId,
     players
   })
 }
@@ -94,6 +99,7 @@ function roomFingerprint(next) {
 function enterRoom(code) {
   clearWatch()
   stops.push(backend.watchRoom(code, (next) => {
+    if (next) ensureSession(next)
     const key = roomFingerprint(next)
     const changed = key !== lastRoomKey
     room = next
@@ -183,6 +189,7 @@ async function applyIntents(intents) {
             joinedAt: Date.now(),
             lastSeen: Date.now()
           }
+          ensureSession(room)
           changedPlayers = true
         }
         seenIntents.add(intent.id)
@@ -311,21 +318,58 @@ function homeHtml() {
   `
 }
 
+function siteQrSvg(text) {
+  const qr = qrcode(0, 'M')
+  qr.addData(text)
+  qr.make()
+  const modules = qr.getModuleCount()
+  const margin = 2
+  const size = modules + margin * 2
+  let cells = ''
+  for (let row = 0; row < modules; row++) {
+    for (let col = 0; col < modules; col++) {
+      if (qr.isDark(row, col)) cells += `<rect x="${col + margin}" y="${row + margin}" width="1" height="1"/>`
+    }
+  }
+  return `<svg class="qr" viewBox="0 0 ${size} ${size}" role="img" aria-label="${escapeHtml(t('room.qrAlt'))}"><rect width="${size}" height="${size}" fill="#fff"/>${cells}</svg>`
+}
+
 function lobbyHtml() {
   const players = playerList(room)
-  const games = gamesForCount(players.length)
   const host = room.hostId === me.id
-  const invite = `${location.origin}${location.pathname}#room-${room.id}`
-  const inviteLink = `<a href="${invite}">${escapeHtml(t('room.invite'))}</a>`
   return `
     <h1>${escapeHtml(t('room.title', { code: room.id }))}</h1>
-    <p>${t('room.share', { link: inviteLink, count: players.length })}</p>
-    <div class="players">${players.map((p) => `<span>${escapeHtml(p.name)}${p.id === room.hostId ? ` · ${escapeHtml(t('room.host'))}` : ''}</span>`).join('')}</div>
-    <div class="game-grid" style="margin-top:12px">
-      ${games.map((game) => `<div class="panel game-card"><strong>${escapeHtml(gameName(game.id))}</strong><small>${game.min}–${game.max} · ${escapeHtml(gameBlurb(game.id))}</small><p class="rules">${escapeHtml(rulesFor(game.id))}</p><button data-game="${game.id}" ${host && players.length >= 3 ? '' : 'disabled'}>${escapeHtml(t('room.start', { name: gameName(game.id) }))}</button></div>`).join('') || `<p>${escapeHtml(t('room.needPlayers'))}</p>`}
+    <div class="panel invite">
+      ${siteQrSvg(SITE_URL)}
+      <p>${escapeHtml(t('room.scan'))}</p>
+      <p><a href="${SITE_URL}">${escapeHtml(SITE_URL)}</a></p>
+      <p class="room-code">${escapeHtml(t('room.code', { code: room.id }))}</p>
+      <p class="muted">${escapeHtml(t('room.share', { count: players.length }))}</p>
     </div>
-    <p class="muted">${escapeHtml(t('room.hidden', { list: GAMES.filter((game) => !games.includes(game)).map((game) => `${gameName(game.id)} (${game.min}–${game.max})`).join(', ') || t('room.none') }))}</p>
+    <div class="players">${players.map((p) => `<span>${escapeHtml(p.name)}${p.id === room.hostId ? ` · ${escapeHtml(t('room.host'))}` : ''}</span>`).join('')}</div>
+    ${leaderboardHtml(players)}
+    <div class="game-grid" style="margin-top:12px">
+      ${GAMES.map((game) => {
+        const fits = players.length >= game.min && players.length <= game.max
+        const canStart = host && players.length >= 3 && fits
+        return `<div class="panel game-card"><strong>${escapeHtml(gameName(game.id))}</strong><small>${game.min}–${game.max} · ${escapeHtml(gameBlurb(game.id))}</small><p class="rules">${escapeHtml(rulesFor(game.id))}</p><button data-game="${game.id}" ${canStart ? '' : 'disabled'}>${escapeHtml(t('room.start', { name: gameName(game.id) }))}</button></div>`
+      }).join('')}
+    </div>
+    ${players.length < 3 ? `<p>${escapeHtml(t('room.needPlayers'))}</p>` : ''}
     ${footer()}
+  `
+}
+
+function leaderboardHtml(players) {
+  const scores = room.scores || {}
+  const ranked = players.slice().sort((a, b) => (scores[b.id] || 0) - (scores[a.id] || 0) || a.joinedAt - b.joinedAt)
+  const starter = players.find((player) => player.id === room.starterId) || players[0]
+  return `
+    <div class="panel leaderboard">
+      <strong>${escapeHtml(t('room.leaderboard'))}</strong>
+      <ol>${ranked.map((player) => `<li>${escapeHtml(t('room.score', { name: player.name, score: scores[player.id] || 0 }))}</li>`).join('')}</ol>
+      ${starter ? `<p class="muted">${escapeHtml(t('room.startsNext', { name: starter.name }))}</p>` : ''}
+    </div>
   `
 }
 
@@ -649,6 +693,8 @@ async function createRoom() {
     players: { [me.id]: { id: me.id, name, joinedAt: Date.now(), lastSeen: Date.now() } },
     gameId: null,
     statePublic: null,
+    scores: { [me.id]: 0 },
+    starterId: me.id,
     updatedAt: Date.now()
   }
   try {
@@ -678,14 +724,22 @@ async function joinRoom() {
 
 async function begin(gameId) {
   if (room.hostId !== me.id) return
-  const players = playerList(room)
+  ensureSession(room)
+  const seated = playerList(room)
   const game = GAMES.find((item) => item.id === gameId)
-  if (!game || players.length < game.min || players.length > game.max || players.length < 3) return
+  if (!game || seated.length < game.min || seated.length > game.max || seated.length < 3) return
+  const players = rotatePlayers(seated, room.starterId)
   await publishState(startGame(gameId, players))
 }
 
 async function leaveGame() {
-  if (room.hostId !== me.id) return
+  if (room.hostId !== me.id || !room.gameId) return
+  ensureSession(room)
+  const state = secret?.state
+  if (state?.phase === 'done') {
+    room.scores = addSessionScores(room.scores, sessionPoints(state), playerList(room))
+  }
+  room.starterId = nextStarterId(playerList(room), room.starterId)
   room.gameId = null
   room.statePublic = null
   secret = { state: null }

@@ -38,8 +38,18 @@ input, textarea, select { width: 100%; }
 .game-grid { display: grid; gap: 10px; }
 .game-card { text-align: left; background: var(--card); color: var(--ink); border: 1px solid var(--line); }
 .game-card small { display: block; color: var(--muted); font-weight: 400; margin-top: 4px; }
-.players { display: flex; flex-wrap: wrap; gap: 6px; }
+.players { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .players span { background: #3a2b63; border-radius: 999px; padding: 6px 10px; }
+.invite { margin-top: 12px; text-align: center; }
+.invite p { margin: 8px 0 0; }
+.qr { display: block; width: 196px; height: 196px; margin: 0 auto; background: #fff; border-radius: 12px; }
+.qr rect { fill: #140f24; }
+.qr rect:first-child { fill: #fff; }
+.room-code { color: var(--ink); font-size: 22px; font-weight: 800; letter-spacing: 0.08em; }
+.leaderboard { margin-top: 12px; }
+.leaderboard ol { margin: 8px 0 0; padding-left: 22px; color: var(--ink); }
+.leaderboard li { margin: 4px 0; }
+.leaderboard p { margin: 10px 0 0; }
 .banner { background: #3a2148; border-radius: 12px; padding: 10px 12px; }
 .hand, .board { display: grid; gap: 8px; }
 .board { grid-template-columns: repeat(5, 1fr); }

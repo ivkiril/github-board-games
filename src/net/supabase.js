@@ -9,6 +9,8 @@ function roomFromRow(row) {
     players: row.players,
     gameId: row.game_id,
     statePublic: row.state_public,
+    scores: row.scores || {},
+    starterId: row.starter_id || null,
     updatedAt: row.updated_at
   }
 }
@@ -21,6 +23,8 @@ function rowFromRoom(room) {
     players: room.players,
     game_id: room.gameId,
     state_public: room.statePublic,
+    scores: room.scores || {},
+    starter_id: room.starterId || null,
     updated_at: room.updatedAt
   }
 }
@@ -59,7 +63,9 @@ export function supabaseBackend(config) {
         p_password: password,
         p_host_seen_at: room.hostSeenAt,
         p_players: room.players,
-        p_updated_at: room.updatedAt
+        p_updated_at: room.updatedAt,
+        p_scores: room.scores || {},
+        p_starter_id: room.starterId || null
       })
       if (error) throw error
     },
