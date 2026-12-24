@@ -41,6 +41,9 @@ export function localBackend() {
       }
       return id
     },
+    async readRoom(roomId) {
+      return structuredClone(load().rooms[roomId] || null)
+    },
     watchRoom(roomId, onChange) {
       return watch((store) => store.rooms[roomId] || null, onChange)
     },

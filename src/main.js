@@ -60,6 +60,12 @@ async function boot() {
     bootError = knownError(error?.message) || t('app.signInFailed')
     render(true)
   }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) resumeRoom()
+  })
+  window.addEventListener('pageshow', () => resumeRoom())
+  window.addEventListener('online', () => resumeRoom())
+  window.addEventListener('focus', () => resumeRoom())
 }
 
 function roomFromLocation() {
@@ -78,6 +84,15 @@ function roomJoinUrl(code) {
   return `${base}?room=${encodeURIComponent(code)}`
 }
 
+function rememberRoom(code) {
+  if (!code) return
+  localStorage.setItem('party-room', code)
+  const url = new URL(location.href)
+  if (url.searchParams.get('room') === code) return
+  url.searchParams.set('room', code)
+  history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+}
+
 function clearWatch() {
   stops.forEach((stop) => stop?.())
   stops = []
@@ -87,6 +102,39 @@ function clearWatch() {
   timeoutSent = false
   intentsDirty = false
   seenIntents = new Set()
+  hostWatching = ''
+}
+
+async function pullRoom(code) {
+  if (!code || !backend.readRoom) return
+  try {
+    const next = await backend.readRoom(code)
+    if (applying || writeLock) {
+      pendingRoom = next
+      return
+    }
+    applyWatchedRoom(next)
+  } catch {
+    // Phone wake-up can fail the first read; keep the last room and retry.
+  }
+}
+
+async function resumeRoom() {
+  if (screen !== 'room') return
+  const code = room?.id || roomFromLocation()
+  if (!code) return
+  try {
+    me.id = await backend.signIn()
+  } catch {
+    return
+  }
+  applying = false
+  writeLock = 0
+  askedJoin = ''
+  enterRoom(code)
+  await pullRoom(code)
+  await touch()
+  render(true)
 }
 
 function roomFingerprint(next) {
@@ -132,6 +180,7 @@ function endRoomWrite() {
 
 function enterRoom(code) {
   clearWatch()
+  rememberRoom(code)
   stops.push(backend.watchRoom(code, (next) => {
     if (applying || writeLock) {
       pendingRoom = next
@@ -145,7 +194,15 @@ function enterRoom(code) {
     mine = next
     if (changed) render()
   }))
-  heartbeat = setInterval(touch, 8000)
+  heartbeat = setInterval(() => {
+    touch()
+    pullRoom(code)
+    if (room && me.id && !room.players?.[me.id]) {
+      askedJoin = ''
+      maybeJoin()
+    }
+  }, 4000)
+  pullRoom(code)
 }
 
 async function maybeJoin() {
@@ -785,6 +842,7 @@ async function createRoom() {
     return
   }
   location.hash = `room-${id}`
+  rememberRoom(id)
   screen = 'room'
   room = next
   enterRoom(id)
@@ -797,6 +855,7 @@ async function joinRoom() {
   me.name = name
   localStorage.setItem('party-name', name)
   location.hash = `room-${code}`
+  rememberRoom(code)
   screen = 'room'
   enterRoom(code)
   render(true)

@@ -5,6 +5,7 @@ import {
   doc,
   collection,
   onSnapshot,
+  getDoc,
   setDoc,
   deleteDoc,
   addDoc
@@ -29,6 +30,10 @@ export function firebaseBackend(config) {
         signInAnonymously(auth).catch(() => {})
       })
       return auth.currentUser.uid
+    },
+    async readRoom(roomId) {
+      const snap = await getDoc(doc(db, 'rooms', roomId))
+      return snap.exists() ? snap.data() : null
     },
     watchRoom(roomId, onChange) {
       return onSnapshot(doc(db, 'rooms', roomId), (snap) => onChange(snap.exists() ? snap.data() : null))

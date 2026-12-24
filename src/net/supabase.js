@@ -33,29 +33,47 @@ export function supabaseBackend(config) {
   const client = createClient(config.url, config.anonKey)
 
   function watchTable(table, filter, read, onChange) {
-    const load = async () => onChange(await read())
+    let stopped = false
+    const load = async () => {
+      try {
+        const next = await read()
+        if (!stopped) onChange(next)
+      } catch {
+        // Keep the last good snapshot; the room poll retries.
+      }
+    }
     load()
     const channel = client
       .channel(`${table}-${filter}-${Math.random().toString(36).slice(2)}`)
       .on('postgres_changes', { event: '*', schema: 'public', table, filter }, load)
-      .subscribe()
-    return () => client.removeChannel(channel)
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') load()
+      })
+    return () => {
+      stopped = true
+      client.removeChannel(channel)
+    }
   }
 
   return {
     kind: 'supabase',
     async signIn() {
       const { data } = await client.auth.getSession()
-      if (data.session?.user) return data.session.user.id
+      if (data.session?.user) {
+        const current = await client.auth.getUser()
+        if (!current.error && current.data.user) return current.data.user.id
+      }
       const signed = await client.auth.signInAnonymously()
       if (signed.error) throw signed.error
       return signed.data.user.id
     },
+    async readRoom(roomId) {
+      const { data, error } = await client.from('rooms').select('*').eq('id', roomId).maybeSingle()
+      if (error) throw error
+      return roomFromRow(data)
+    },
     watchRoom(roomId, onChange) {
-      return watchTable('rooms', `id=eq.${roomId}`, async () => {
-        const { data } = await client.from('rooms').select('*').eq('id', roomId).maybeSingle()
-        return roomFromRow(data)
-      }, onChange)
+      return watchTable('rooms', `id=eq.${roomId}`, () => this.readRoom(roomId), onChange)
     },
     async createRoom(room, password) {
       const { error } = await client.rpc('create_room', {
