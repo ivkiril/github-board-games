@@ -663,7 +663,7 @@ function reduceCodenames(state, action) {
     state.guessesLeft = count + 1
     state.phase = 'guess'
   }
-  if (action.type === 'GUESS' && state.phase === 'guess' && action.playerId !== master && state.teams[state.turn].includes(action.playerId)) {
+  if (action.type === 'GUESS' && state.phase === 'guess' && canGuessCodenames(state, action.playerId)) {
     const card = state.board[action.index]
     if (!card || card.revealed) return state
     card.revealed = true
@@ -683,6 +683,13 @@ function reduceCodenames(state, action) {
   }
   if (action.type === 'PASS' && state.phase === 'guess' && state.teams[state.turn].includes(action.playerId)) endCodenamesTurn(state)
   return state
+}
+
+function canGuessCodenames(state, playerId) {
+  const team = state.teams[state.turn] || []
+  if (!team.includes(playerId)) return false
+  if (playerId !== state.spymasters[state.turn]) return true
+  return team.length === 1
 }
 
 function endCodenamesTurn(state) {

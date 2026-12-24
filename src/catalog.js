@@ -10,8 +10,8 @@ export const GAMES = [
   { id: 'skribbl', min: 3, max: 10 },
   { id: 'drawphone', min: 3, max: 10 },
   { id: 'justone', min: 3, max: 7 },
-  { id: 'codenames', min: 4, max: 8 },
-  { id: 'herd', min: 4, max: 10 }
+  { id: 'codenames', min: 3, max: 10 },
+  { id: 'herd', min: 3, max: 10 }
 ]
 
 export function gameName(id) {

@@ -655,7 +655,8 @@ function justView(state, name) {
 
 function codeView(state, name) {
   const master = state.spymasters[state.turn] === me.id
-  const canGuess = state.phase === 'guess' && state.teams[state.turn].includes(me.id) && !master
+  const team = state.teams[state.turn] || []
+  const canGuess = state.phase === 'guess' && team.includes(me.id) && (!master || team.length === 1)
   return `
     <h2>${escapeHtml(t('code.title', { team: t(`code.${state.turn}`) }))}</h2>
     <p>${escapeHtml(t('code.left', { red: state.score.red, blue: state.score.blue }))} ${state.clue ? escapeHtml(t('code.clue', { word: state.clue.word, count: state.clue.count })) : ''}</p>

@@ -6,22 +6,22 @@ import { gamesForCount } from '../src/catalog.js'
 
 const players = (n) => Array.from({ length: n }, (_, i) => ({ id: 'p' + i, name: 'P' + i }))
 
-test('lobby hides games outside the current count', () => {
+test('every listed game fits a 3 to 10 player room', () => {
   assert.equal(gamesForCount(3).some((game) => game.id === 'justone'), true)
-  assert.equal(gamesForCount(3).some((game) => game.id === 'codenames'), false)
-  assert.equal(gamesForCount(3).some((game) => game.id === 'herd'), false)
-  assert.equal(gamesForCount(4).some((game) => game.id === 'codenames'), true)
-  assert.equal(gamesForCount(4).some((game) => game.id === 'herd'), true)
+  assert.equal(gamesForCount(3).some((game) => game.id === 'codenames'), true)
+  assert.equal(gamesForCount(3).some((game) => game.id === 'herd'), true)
   assert.equal(gamesForCount(7).some((game) => game.id === 'justone'), true)
   assert.equal(gamesForCount(8).some((game) => game.id === 'justone'), false)
   assert.equal(gamesForCount(8).some((game) => game.id === 'codenames'), true)
-  assert.equal(gamesForCount(9).some((game) => game.id === 'codenames'), false)
-  assert.equal(gamesForCount(10).length, 9)
+  assert.equal(gamesForCount(9).some((game) => game.id === 'codenames'), true)
+  assert.equal(gamesForCount(10).some((game) => game.id === 'herd'), true)
+  assert.equal(gamesForCount(3).length, 11)
+  assert.equal(gamesForCount(10).length, 10)
 })
 
 test('short modes start for every game', () => {
   for (const id of ['dixit', 'spyfall', 'wavelength', 'take5', 'uno', 'cah', 'skribbl', 'drawphone', 'justone', 'codenames', 'herd']) {
-    const state = startGame(id, players(id === 'codenames' || id === 'herd' ? 4 : 3))
+    const state = startGame(id, players(3))
     assert.equal(state.game, id)
   }
   assert.equal(startGame('dixit', players(3)).maxRounds, 3)
@@ -148,4 +148,22 @@ test('herd gives a cow to the odd answer', () => {
   state = reduceGame(state, { type: 'ANSWER', playerId: 'p3', text: 'dog' })
   assert.equal(state.cows.p3, 1)
   assert.equal(state.cows.p0, 0)
+})
+
+test('herd and a one-player codenames team work with 3 players', () => {
+  let herd = startGame('herd', players(3))
+  herd = reduceGame(herd, { type: 'ANSWER', playerId: 'p0', text: 'cat' })
+  herd = reduceGame(herd, { type: 'ANSWER', playerId: 'p1', text: 'cat' })
+  herd = reduceGame(herd, { type: 'ANSWER', playerId: 'p2', text: 'dog' })
+  assert.equal(herd.phase, 'reveal')
+  assert.equal(herd.cows.p2, 1)
+
+  let codes = startGame('codenames', players(3))
+  assert.deepEqual(codes.teams.blue, ['p1'])
+  codes.turn = 'blue'
+  codes = reduceGame(codes, { type: 'CLUE', playerId: 'p1', word: 'ocean', count: 1 })
+  assert.equal(codes.phase, 'guess')
+  const index = codes.board.findIndex((card) => !card.revealed)
+  codes = reduceGame(codes, { type: 'GUESS', playerId: 'p1', index })
+  assert.equal(codes.board[index].revealed, true)
 })
