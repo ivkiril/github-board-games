@@ -9,7 +9,7 @@
       const repo = parts[0] || ''
       const rest = parts.slice(1).join('/')
       const target = '/' + repo + '/?p=' + encodeURIComponent('/' + rest) + window.location.search.replace('?', '&')
-      window.location.replace(target)
+      window.location.replace(target + window.location.hash)
     </script>
   </head>
   <body></body>

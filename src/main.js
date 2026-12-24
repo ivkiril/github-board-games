@@ -27,6 +27,8 @@ let secret = null
 let screen = 'home'
 let stops = []
 let applying = false
+let writeLock = 0
+let pendingRoom = undefined
 let askedJoin = ''
 let heartbeat = null
 let bootError = ''
@@ -61,12 +63,19 @@ async function boot() {
 }
 
 function roomFromLocation() {
+  const params = new URLSearchParams(location.search)
+  const queryRoom = String(params.get('room') || '').trim()
+  if (queryRoom) return queryRoom.toUpperCase()
   const hash = location.hash.replace('#room-', '')
   if (hash) return hash.toUpperCase()
-  const params = new URLSearchParams(location.search)
   const path = params.get('p') || ''
   const match = path.match(/room-([A-Z0-9]+)/i)
   return match ? match[1].toUpperCase() : ''
+}
+
+function roomJoinUrl(code) {
+  const base = `${location.origin}${location.pathname}`.replace(/\/index\.html$/, '/').replace(/\/?$/, '/')
+  return `${base}?room=${encodeURIComponent(code)}`
 }
 
 function clearWatch() {
@@ -74,6 +83,7 @@ function clearWatch() {
   stops = []
   clearInterval(heartbeat)
   pendingIntents = []
+  pendingRoom = undefined
   timeoutSent = false
   intentsDirty = false
   seenIntents = new Set()
@@ -96,16 +106,38 @@ function roomFingerprint(next) {
   })
 }
 
+function applyWatchedRoom(next) {
+  if (next) ensureSession(next)
+  const key = roomFingerprint(next)
+  const changed = key !== lastRoomKey
+  room = next
+  maybeClaimHost()
+  maybeJoin()
+  if (changed) render()
+}
+
+function beginRoomWrite() {
+  writeLock += 1
+}
+
+function endRoomWrite() {
+  writeLock = Math.max(0, writeLock - 1)
+  if (writeLock || applying) return
+  if (pendingRoom !== undefined) {
+    const next = pendingRoom
+    pendingRoom = undefined
+    applyWatchedRoom(next)
+  }
+}
+
 function enterRoom(code) {
   clearWatch()
   stops.push(backend.watchRoom(code, (next) => {
-    if (next) ensureSession(next)
-    const key = roomFingerprint(next)
-    const changed = key !== lastRoomKey
-    room = next
-    maybeClaimHost()
-    maybeJoin()
-    if (changed) render()
+    if (applying || writeLock) {
+      pendingRoom = next
+      return
+    }
+    applyWatchedRoom(next)
   }))
   stops.push(backend.watchPrivate(code, me.id, (next) => {
     const key = JSON.stringify(next)
@@ -121,7 +153,12 @@ async function maybeJoin() {
   if (Object.keys(room.players || {}).length >= 10) return
   if (room.hostId === me.id) {
     room.players[me.id] = { id: me.id, name: me.name, joinedAt: Date.now(), lastSeen: Date.now() }
-    await backend.writeRoom(room)
+    beginRoomWrite()
+    try {
+      await backend.writeRoom(room)
+    } finally {
+      endRoomWrite()
+    }
     return
   }
   if (askedJoin === room.id) return
@@ -144,7 +181,12 @@ async function maybeClaimHost() {
   if (!nextHost || nextHost.id !== me.id) return
   room.hostId = me.id
   room.hostSeenAt = Date.now()
-  await backend.writeRoom(room)
+  beginRoomWrite()
+  try {
+    await backend.writeRoom(room)
+  } finally {
+    endRoomWrite()
+  }
 }
 
 let hostWatching = ''
@@ -165,7 +207,12 @@ async function touch() {
   if (!room?.players?.[me.id]) return
   room.players[me.id].lastSeen = Date.now()
   if (room.hostId === me.id) room.hostSeenAt = Date.now()
-  await backend.touchRoom(room)
+  beginRoomWrite()
+  try {
+    await backend.touchRoom(room)
+  } finally {
+    endRoomWrite()
+  }
 }
 
 async function applyIntents(intents) {
@@ -175,6 +222,7 @@ async function applyIntents(intents) {
     return
   }
   applying = true
+  beginRoomWrite()
   try {
     let state = secret?.state || null
     let changedPlayers = false
@@ -193,6 +241,7 @@ async function applyIntents(intents) {
           changedPlayers = true
         }
         seenIntents.add(intent.id)
+        if (changedPlayers) await backend.writeRoom(room)
         await backend.deleteIntent(room.id, intent.id)
       } else if (!room.gameId) {
         seenIntents.add(intent.id)
@@ -208,6 +257,7 @@ async function applyIntents(intents) {
     if (state && changedGame) await publishState(state)
   } finally {
     applying = false
+    endRoomWrite()
     if (intentsDirty) {
       intentsDirty = false
       applyIntents(pendingIntents)
@@ -221,9 +271,14 @@ async function publishState(state) {
   room.gameId = state?.game || null
   room.statePublic = split.publicState
   room.updatedAt = Date.now()
-  await backend.writeSecret(room.id, secret)
-  await Promise.all(Object.entries(split.privates).map(([id, data]) => backend.writePrivate(room.id, id, data)))
-  await backend.writeRoom(room)
+  beginRoomWrite()
+  try {
+    await backend.writeSecret(room.id, secret)
+    await Promise.all(Object.entries(split.privates).map(([id, data]) => backend.writePrivate(room.id, id, data)))
+    await backend.writeRoom(room)
+  } finally {
+    endRoomWrite()
+  }
 }
 
 function viewState() {
@@ -268,6 +323,7 @@ function render(force = false) {
   if (!force && screen === lastScreen && roomKey === lastRoomKey && mineKey === lastMineKey && lastLang === getLang()) return
   const saved = captureInputs()
   if (screen === 'home') app.innerHTML = homeHtml()
+  else if (screen === 'room' && !me.name) app.innerHTML = joinPromptHtml()
   else if (!room) app.innerHTML = `<div class="panel">${escapeHtml(t('room.looking'))}</div>` + footer()
   else if (!room.gameId) app.innerHTML = lobbyHtml()
   else app.innerHTML = gameHtml()
@@ -334,18 +390,40 @@ function siteQrSvg(text) {
   return `<svg class="qr" viewBox="0 0 ${size} ${size}" role="img" aria-label="${escapeHtml(t('room.qrAlt'))}"><rect width="${size}" height="${size}" fill="#fff"/>${cells}</svg>`
 }
 
+function inviteHtml(code = room?.id || roomFromLocation()) {
+  if (!code) return ''
+  const joinUrl = roomJoinUrl(code)
+  const count = room ? playerList(room).length : 0
+  return `
+    <div class="panel invite">
+      ${siteQrSvg(joinUrl)}
+      <p>${escapeHtml(t('room.scan'))}</p>
+      <p><a href="${SITE_URL}">${escapeHtml(SITE_URL)}</a></p>
+      <p class="room-code">${escapeHtml(t('room.code', { code }))}</p>
+      ${count ? `<p class="muted">${escapeHtml(t('room.share', { count }))}</p>` : ''}
+    </div>
+  `
+}
+
+function joinPromptHtml() {
+  const code = roomFromLocation()
+  return `
+    <h1>${escapeHtml(t('room.title', { code }))}</h1>
+    ${inviteHtml(code)}
+    <div class="panel stack">
+      <label>${escapeHtml(t('home.name'))}<input id="name" value="${escapeHtml(me.name)}" maxlength="18" /></label>
+      <button id="join-scan" ${me.id ? '' : 'disabled'}>${escapeHtml(t('home.join'))}</button>
+    </div>
+    ${footer()}
+  `
+}
+
 function lobbyHtml() {
   const players = playerList(room)
   const host = room.hostId === me.id
   return `
     <h1>${escapeHtml(t('room.title', { code: room.id }))}</h1>
-    <div class="panel invite">
-      ${siteQrSvg(SITE_URL)}
-      <p>${escapeHtml(t('room.scan'))}</p>
-      <p><a href="${SITE_URL}">${escapeHtml(SITE_URL)}</a></p>
-      <p class="room-code">${escapeHtml(t('room.code', { code: room.id }))}</p>
-      <p class="muted">${escapeHtml(t('room.share', { count: players.length }))}</p>
-    </div>
+    ${inviteHtml(room.id)}
     <div class="players">${players.map((p) => `<span>${escapeHtml(p.name)}${p.id === room.hostId ? ` · ${escapeHtml(t('room.host'))}` : ''}</span>`).join('')}</div>
     ${leaderboardHtml(players)}
     <div class="game-grid" style="margin-top:12px">
@@ -378,7 +456,7 @@ function gameHtml() {
   if (!state) return `<div class="panel">${escapeHtml(t('game.loading'))}</div>` + footer()
   const players = playerList(room)
   const name = (id) => players.find((p) => p.id === id)?.name || t('game.player')
-  return `<button id="leave" class="secondary">${escapeHtml(t('game.back'))}</button><div class="stack" style="margin-top:12px"><p class="rules">${escapeHtml(rulesFor(state.game))}</p>${renderState(state, name)}</div>${footer()}`
+  return `<button id="leave" class="secondary">${escapeHtml(t('game.back'))}</button>${inviteHtml(room.id)}<div class="stack" style="margin-top:12px"><p class="rules">${escapeHtml(rulesFor(state.game))}</p>${renderState(state, name)}</div>${footer()}`
 }
 
 function renderState(state, name) {
@@ -633,6 +711,7 @@ function bind() {
   })
   document.querySelector('#create')?.addEventListener('click', createRoom)
   document.querySelector('#join')?.addEventListener('click', joinRoom)
+  document.querySelector('#join-scan')?.addEventListener('click', joinFromScan)
   document.querySelectorAll('[data-game]').forEach((button) => button.addEventListener('click', () => begin(button.dataset.game)))
   document.querySelector('#leave')?.addEventListener('click', leaveGame)
   document.querySelector('#next')?.addEventListener('click', () => act({ type: 'NEXT' }))
@@ -722,6 +801,19 @@ async function joinRoom() {
   render(true)
 }
 
+async function joinFromScan() {
+  if (!me.id) return
+  const name = value('#name').trim() || t('game.player')
+  me.name = name
+  localStorage.setItem('party-name', name)
+  const code = roomFromLocation()
+  if (!code) return
+  screen = 'room'
+  if (!room) enterRoom(code)
+  else maybeJoin()
+  render(true)
+}
+
 async function begin(gameId) {
   if (room.hostId !== me.id) return
   ensureSession(room)
@@ -743,8 +835,13 @@ async function leaveGame() {
   room.gameId = null
   room.statePublic = null
   secret = { state: null }
-  await backend.writeSecret(room.id, secret)
-  await backend.writeRoom(room)
+  beginRoomWrite()
+  try {
+    await backend.writeSecret(room.id, secret)
+    await backend.writeRoom(room)
+  } finally {
+    endRoomWrite()
+  }
 }
 
 async function act(action) {

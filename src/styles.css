@@ -40,7 +40,7 @@ input, textarea, select { width: 100%; }
 .game-card small { display: block; color: var(--muted); font-weight: 400; margin-top: 4px; }
 .players { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .players span { background: #3a2b63; border-radius: 999px; padding: 6px 10px; }
-.invite { margin-top: 12px; text-align: center; }
+.invite { margin: 12px 0; text-align: center; }
 .invite p { margin: 8px 0 0; }
 .qr { display: block; width: 196px; height: 196px; margin: 0 auto; background: #fff; border-radius: 12px; }
 .qr rect { fill: #140f24; }
