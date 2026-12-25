@@ -7,11 +7,13 @@ create table if not exists rooms (
   state_public jsonb,
   scores jsonb not null default '{}'::jsonb,
   starter_id text,
+  banned jsonb not null default '{}'::jsonb,
   updated_at bigint not null
 );
 
 alter table rooms add column if not exists scores jsonb not null default '{}'::jsonb;
 alter table rooms add column if not exists starter_id text;
+alter table rooms add column if not exists banned jsonb not null default '{}'::jsonb;
 
 create table if not exists room_private (
   room_id text not null references rooms(id) on delete cascade,

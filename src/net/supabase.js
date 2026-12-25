@@ -11,6 +11,7 @@ function roomFromRow(row) {
     statePublic: row.state_public,
     scores: row.scores || {},
     starterId: row.starter_id || null,
+    banned: row.banned || {},
     updatedAt: row.updated_at
   }
 }
@@ -25,12 +26,52 @@ function rowFromRoom(room) {
     state_public: room.statePublic,
     scores: room.scores || {},
     starter_id: room.starterId || null,
+    banned: room.banned || {},
     updated_at: room.updatedAt
   }
 }
 
+const memoryAuth = new Map()
+
+function authStorage() {
+  return {
+    getItem(key) {
+      try {
+        const value = localStorage.getItem(key)
+        if (value != null) return value
+      } catch {
+        // Fall through to the in-memory session.
+      }
+      return memoryAuth.has(key) ? memoryAuth.get(key) : null
+    },
+    setItem(key, value) {
+      memoryAuth.set(key, String(value))
+      try {
+        localStorage.setItem(key, value)
+      } catch {
+        // Keep the session in memory when the browser blocks storage.
+      }
+    },
+    removeItem(key) {
+      memoryAuth.delete(key)
+      try {
+        localStorage.removeItem(key)
+      } catch {
+        // Ignore blocked storage.
+      }
+    }
+  }
+}
+
 export function supabaseBackend(config) {
-  const client = createClient(config.url, config.anonKey)
+  const client = createClient(config.url, config.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+      storage: authStorage()
+    }
+  })
 
   function watchTable(table, filter, read, onChange) {
     let stopped = false
@@ -59,9 +100,15 @@ export function supabaseBackend(config) {
     kind: 'supabase',
     async signIn() {
       const { data } = await client.auth.getSession()
-      if (data.session?.user) {
-        const current = await client.auth.getUser()
-        if (!current.error && current.data.user) return current.data.user.id
+      const sessionUser = data.session?.user
+      if (sessionUser?.id) {
+        try {
+          const current = await client.auth.getUser()
+          if (!current.error && current.data.user?.id) return current.data.user.id
+        } catch {
+          // Phone wake-up can fail the user check; keep the cached session.
+        }
+        return sessionUser.id
       }
       const signed = await client.auth.signInAnonymously()
       if (signed.error) throw signed.error

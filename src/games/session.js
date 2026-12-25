@@ -11,6 +11,7 @@ export function ensureSession(room) {
   if (!room.starterId || !room.players?.[room.starterId]) {
     room.starterId = players[0]?.id || room.hostId || null
   }
+  if (!room.banned || typeof room.banned !== 'object') room.banned = {}
   return room
 }
 

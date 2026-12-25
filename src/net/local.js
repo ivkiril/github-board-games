@@ -4,16 +4,36 @@ function empty() {
   return { rooms: {}, privates: {}, secrets: {}, intents: {} }
 }
 
+const memory = { store: null, player: '' }
+
+function storedGet(key) {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return key === KEY ? memory.store : memory.player
+  }
+}
+
+function storedSet(key, value) {
+  if (key === KEY) memory.store = value
+  else memory.player = value
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Local rooms still work for this tab if storage is blocked.
+  }
+}
+
 function load() {
   try {
-    return { ...empty(), ...JSON.parse(localStorage.getItem(KEY) || '{}') }
+    return { ...empty(), ...JSON.parse(storedGet(KEY) || memory.store || '{}') }
   } catch {
     return empty()
   }
 }
 
 function save(store) {
-  localStorage.setItem(KEY, JSON.stringify(store))
+  storedSet(KEY, JSON.stringify(store))
   bus?.postMessage({ t: Date.now() })
   listeners.forEach((fn) => fn())
 }
@@ -34,10 +54,10 @@ export function localBackend() {
   return {
     kind: 'local',
     async signIn() {
-      let id = localStorage.getItem('party-player')
+      let id = storedGet('party-player') || memory.player
       if (!id) {
         id = 'p' + Math.random().toString(36).slice(2, 10)
-        localStorage.setItem('party-player', id)
+        storedSet('party-player', id)
       }
       return id
     },

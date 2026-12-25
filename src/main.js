@@ -3,10 +3,11 @@ import { gamesForCount, GAMES, rulesFor, gameName, gameBlurb } from './catalog.j
 import { localBackend } from './net/local.js'
 import { firebaseBackend } from './net/firebase.js'
 import { supabaseBackend } from './net/supabase.js'
-import { startGame, reduceGame, visibleClues, locationNames } from './games/engine.js'
+import { startGame, reduceGame, dropPlayer, visibleClues, locationNames } from './games/engine.js'
 import { splitState, mergeView } from './games/privacy.js'
 import { ensureSession, rotatePlayers, nextStarterId, addSessionScores, sessionPoints } from './games/session.js'
 import { roomCode, uid, playerList, escapeHtml, now } from './util.js'
+import { roomCodeFromLocation, roomJoinUrl as buildRoomJoinUrl, roomPageUrl } from './room-url.js'
 import { t, getLang, setLang, content, contentUpper, locationLabel, roleLabel, parseUnoColor, knownError, applyDocumentLang } from './i18n.js'
 import firebaseConfig from './firebase-config.js'
 import supabaseConfig from './supabase-config.js'
@@ -20,7 +21,7 @@ const backend = supabaseConfig
     ? firebaseBackend(firebaseConfig)
     : localBackend()
 
-let me = { id: null, name: localStorage.getItem('party-name') || '' }
+let me = { id: null, name: storedGet('party-name') }
 let room = null
 let mine = null
 let secret = null
@@ -41,6 +42,10 @@ let lastLang = ''
 let timeoutSent = false
 let intentsDirty = false
 let seenIntents = new Set()
+let seatedOnce = false
+let leavingRoom = false
+let confirmAsk = null
+let roomError = ''
 
 boot()
 
@@ -53,7 +58,11 @@ async function boot() {
     const code = roomFromLocation()
     if (code) {
       screen = 'room'
-      enterRoom(code)
+      try {
+        enterRoom(code)
+      } catch {
+        retryRoom(code)
+      }
     }
     render(true)
   } catch (error) {
@@ -68,29 +77,40 @@ async function boot() {
   window.addEventListener('focus', () => resumeRoom())
 }
 
+function storedGet(key) {
+  try {
+    return localStorage.getItem(key) || ''
+  } catch {
+    return ''
+  }
+}
+
+function storedSet(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // DuckDuckGo and private tabs can reject writes; the room still has to load.
+  }
+}
+
 function roomFromLocation() {
-  const params = new URLSearchParams(location.search)
-  const queryRoom = String(params.get('room') || '').trim()
-  if (queryRoom) return queryRoom.toUpperCase()
-  const hash = location.hash.replace('#room-', '')
-  if (hash) return hash.toUpperCase()
-  const path = params.get('p') || ''
-  const match = path.match(/room-([A-Z0-9]+)/i)
-  return match ? match[1].toUpperCase() : ''
+  return roomCodeFromLocation(location)
 }
 
 function roomJoinUrl(code) {
-  const base = `${location.origin}${location.pathname}`.replace(/\/index\.html$/, '/').replace(/\/?$/, '/')
-  return `${base}?room=${encodeURIComponent(code)}`
+  return buildRoomJoinUrl(location, code)
 }
 
 function rememberRoom(code) {
   if (!code) return
-  localStorage.setItem('party-room', code)
-  const url = new URL(location.href)
-  if (url.searchParams.get('room') === code) return
-  url.searchParams.set('room', code)
-  history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+  storedSet('party-room', code)
+  try {
+    const next = roomPageUrl(location, code)
+    const current = `${location.pathname}${location.search}${location.hash}`
+    if (next !== current) history.replaceState(null, '', next)
+  } catch {
+    // Keep the current address if the browser blocks URL rewriting.
+  }
 }
 
 function clearWatch() {
@@ -131,7 +151,9 @@ async function resumeRoom() {
   applying = false
   writeLock = 0
   askedJoin = ''
+  const wasSeated = Boolean(room?.players?.[me.id])
   enterRoom(code)
+  seatedOnce = wasSeated
   await pullRoom(code)
   await touch()
   render(true)
@@ -150,12 +172,22 @@ function roomFingerprint(next) {
     statePublic: next.statePublic,
     scores: next.scores,
     starterId: next.starterId,
+    banned: next.banned || {},
     players
   })
 }
 
 function applyWatchedRoom(next) {
+  if (leavingRoom) {
+    room = next
+    return
+  }
   if (next) ensureSession(next)
+  if (seatedOnce && next && me.id && !next.players?.[me.id]) {
+    handleRemoved(next)
+    return
+  }
+  if (next?.players?.[me.id]) seatedOnce = true
   const key = roomFingerprint(next)
   const changed = key !== lastRoomKey
   room = next
@@ -179,8 +211,10 @@ function endRoomWrite() {
 }
 
 function enterRoom(code) {
+  seatedOnce = false
+  leavingRoom = false
+  roomError = ''
   clearWatch()
-  rememberRoom(code)
   stops.push(backend.watchRoom(code, (next) => {
     if (applying || writeLock) {
       pendingRoom = next
@@ -198,15 +232,34 @@ function enterRoom(code) {
     touch()
     pullRoom(code)
     if (room && me.id && !room.players?.[me.id]) {
+      if (seatedOnce) {
+        handleRemoved(room)
+        return
+      }
       askedJoin = ''
       maybeJoin()
     }
   }, 4000)
   pullRoom(code)
+  rememberRoom(code)
+  retryRoom(code)
+}
+
+async function retryRoom(code) {
+  for (let attempt = 0; attempt < 6 && screen === 'room' && !room; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)))
+    if (screen !== 'room' || room) return
+    await pullRoom(code)
+  }
 }
 
 async function maybeJoin() {
   if (!room || room.players?.[me.id] || !me.name) return
+  if (room.banned?.[me.id]) {
+    roomError = t('room.banned')
+    render()
+    return
+  }
   if (Object.keys(room.players || {}).length >= 10) return
   if (room.hostId === me.id) {
     room.players[me.id] = { id: me.id, name: me.name, joinedAt: Date.now(), lastSeen: Date.now() }
@@ -287,7 +340,10 @@ async function applyIntents(intents) {
     for (const intent of intents) {
       if (seenIntents.has(intent.id)) continue
       if (intent.action?.type === 'JOIN') {
-        if (!room.players[intent.playerId] && Object.keys(room.players).length < 10) {
+        if (room.banned?.[intent.playerId]) {
+          seenIntents.add(intent.id)
+          await backend.deleteIntent(room.id, intent.id)
+        } else if (!room.players[intent.playerId] && Object.keys(room.players).length < 10) {
           room.players[intent.playerId] = {
             id: intent.playerId,
             name: intent.action.name || t('game.player'),
@@ -296,18 +352,35 @@ async function applyIntents(intents) {
           }
           ensureSession(room)
           changedPlayers = true
+          seenIntents.add(intent.id)
+          if (changedPlayers) await backend.writeRoom(room)
+          await backend.deleteIntent(room.id, intent.id)
+        } else {
+          seenIntents.add(intent.id)
+          await backend.deleteIntent(room.id, intent.id)
+        }
+      } else if (intent.action?.type === 'LEAVE') {
+        if (state && changedGame) {
+          await publishState(state)
+          changedGame = false
         }
         seenIntents.add(intent.id)
-        if (changedPlayers) await backend.writeRoom(room)
         await backend.deleteIntent(room.id, intent.id)
+        await removePlayer(intent.playerId, false)
+        state = secret?.state || null
       } else if (!room.gameId) {
         seenIntents.add(intent.id)
         await backend.deleteIntent(room.id, intent.id)
       } else if (state) {
-        state = reduceGame(state, { ...intent.action, playerId: intent.playerId })
-        changedGame = true
-        seenIntents.add(intent.id)
-        await backend.deleteIntent(room.id, intent.id)
+        if (!state.order?.includes(intent.playerId)) {
+          seenIntents.add(intent.id)
+          await backend.deleteIntent(room.id, intent.id)
+        } else {
+          state = reduceGame(state, { ...intent.action, playerId: intent.playerId })
+          changedGame = true
+          seenIntents.add(intent.id)
+          await backend.deleteIntent(room.id, intent.id)
+        }
       }
     }
     if (changedPlayers) await backend.writeRoom(room)
@@ -381,11 +454,14 @@ function render(force = false) {
   const saved = captureInputs()
   if (screen === 'home') app.innerHTML = homeHtml()
   else if (screen === 'room' && !me.name) app.innerHTML = joinPromptHtml()
-  else if (!room) app.innerHTML = `<div class="panel">${escapeHtml(t('room.looking'))}</div>` + footer()
+  else if (!room) app.innerHTML = roomBarHtml() + `<div class="panel">${escapeHtml(t('room.looking'))}</div>` + footer()
+  else if (me.id && !room.players?.[me.id]) app.innerHTML = notSeatedHtml()
   else if (!room.gameId) app.innerHTML = lobbyHtml()
   else app.innerHTML = gameHtml()
+  if (confirmAsk) app.innerHTML += confirmHtml()
   restoreInputs(saved)
   bind()
+  lockSpectator()
   syncGuessReadout()
   lastRoomKey = roomKey
   lastMineKey = mineKey
@@ -405,14 +481,9 @@ function tickTimer() {
   }
 }
 
-function homeHtml() {
+function langSwitchHtml() {
   const lang = getLang()
   return `
-    <h1>${escapeHtml(t('home.title'))}</h1>
-    <p>${escapeHtml(t('home.lead'))}</p>
-    ${bootError ? `<div class="error">${escapeHtml(bootError)}</div>` : ''}
-    ${homeError ? `<div class="error">${escapeHtml(homeError)}</div>` : ''}
-    <div class="panel stack">
       <div>
         <div class="muted">${escapeHtml(t('home.language'))}</div>
         <div class="lang-row">
@@ -420,6 +491,17 @@ function homeHtml() {
           <button type="button" data-lang="bg" class="${lang === 'bg' ? 'active' : 'secondary'}">${escapeHtml(t('home.langBg'))}</button>
         </div>
       </div>
+  `
+}
+
+function homeHtml() {
+  return `
+    <h1>${escapeHtml(t('home.title'))}</h1>
+    <p>${escapeHtml(t('home.lead'))}</p>
+    ${bootError ? `<div class="error">${escapeHtml(bootError)}</div>` : ''}
+    ${homeError ? `<div class="error">${escapeHtml(homeError)}</div>` : ''}
+    <div class="panel stack">
+      ${langSwitchHtml()}
       <label>${escapeHtml(t('home.name'))}<input id="name" value="${escapeHtml(me.name)}" maxlength="18" /></label>
       <label>${escapeHtml(t('home.password'))}<input id="password" type="password" autocomplete="off" /></label>
       <button id="create" ${me.id ? '' : 'disabled'}>${escapeHtml(t('home.create'))}</button>
@@ -462,14 +544,27 @@ function inviteHtml(code = room?.id || roomFromLocation()) {
   `
 }
 
+function notSeatedHtml() {
+  const code = room?.id || roomFromLocation()
+  return `
+    <h1>${escapeHtml(t('room.title', { code }))}</h1>
+    ${roomBarHtml()}
+    ${roomError ? `<div class="error">${escapeHtml(roomError)}</div>` : `<div class="panel">${escapeHtml(t('room.looking'))}</div>`}
+    ${footer()}
+  `
+}
+
 function joinPromptHtml() {
   const code = roomFromLocation()
   return `
     <h1>${escapeHtml(t('room.title', { code }))}</h1>
+    ${roomBarHtml()}
+    <div class="panel stack">${langSwitchHtml()}</div>
     ${inviteHtml(code)}
+    ${roomError ? `<div class="error">${escapeHtml(roomError)}</div>` : ''}
     <div class="panel stack">
       <label>${escapeHtml(t('home.name'))}<input id="name" value="${escapeHtml(me.name)}" maxlength="18" /></label>
-      <button id="join-scan" ${me.id ? '' : 'disabled'}>${escapeHtml(t('home.join'))}</button>
+      <button id="join-scan" ${me.id && !room?.banned?.[me.id] ? '' : 'disabled'}>${escapeHtml(t('home.join'))}</button>
     </div>
     ${footer()}
   `
@@ -480,8 +575,11 @@ function lobbyHtml() {
   const host = room.hostId === me.id
   return `
     <h1>${escapeHtml(t('room.title', { code: room.id }))}</h1>
+    ${roomBarHtml()}
+    <div class="panel stack">${langSwitchHtml()}</div>
     ${inviteHtml(room.id)}
-    <div class="players">${players.map((p) => `<span>${escapeHtml(p.name)}${p.id === room.hostId ? ` · ${escapeHtml(t('room.host'))}` : ''}</span>`).join('')}</div>
+    ${roomError ? `<div class="error">${escapeHtml(roomError)}</div>` : ''}
+    ${playersHtml(players)}
     ${leaderboardHtml(players)}
     <div class="game-grid" style="margin-top:12px">
       ${GAMES.map((game) => {
@@ -513,7 +611,8 @@ function gameHtml() {
   if (!state) return `<div class="panel">${escapeHtml(t('game.loading'))}</div>` + footer()
   const players = playerList(room)
   const name = (id) => players.find((p) => p.id === id)?.name || t('game.player')
-  return `<button id="leave" class="secondary">${escapeHtml(t('game.back'))}</button>${inviteHtml(room.id)}<div class="stack" style="margin-top:12px"><p class="rules">${escapeHtml(rulesFor(state.game))}</p>${renderState(state, name)}</div>${footer()}`
+  const playing = state.order?.includes(me.id)
+  return `${roomBarHtml()}${room.hostId === me.id ? `<button id="leave" class="secondary">${escapeHtml(t('game.back'))}</button>` : ''}${inviteHtml(room.id)}${playersHtml(players)}<div class="stack" style="margin-top:12px">${playing ? '' : `<p class="muted">${escapeHtml(t('room.spectating'))}</p>`}<p class="rules">${escapeHtml(rulesFor(state.game))}</p>${renderState(state, name)}</div>${footer()}`
 }
 
 function renderState(state, name) {
@@ -541,22 +640,40 @@ function locationIdForName(name) {
 }
 
 function dixitView(state, name) {
+  const playing = state.order?.includes(me.id)
   const hand = state.hands?.[me.id] || []
-  const table = state.phase === 'vote' ? state.table || [] : []
   const playedIds = state.playedIds || Object.keys(state.played || {})
   const voted = state.votes || {}
   const others = state.order.filter((id) => id !== state.storyteller)
+  const pickFromHand = playing && (
+    (state.phase === 'clue' && me.id === state.storyteller) ||
+    (state.phase === 'play' && me.id !== state.storyteller && !playedIds.includes(me.id))
+  )
+  const voteFromTable = playing && state.phase === 'vote' && me.id !== state.storyteller && voted[me.id] == null
+  const faceDownCount = state.phase === 'clue' || state.phase === 'play'
+    ? (state.tableCount ?? playedIds.length)
+    : 0
+  const tableCards = state.phase === 'vote' ? (state.table || []) : []
+  const revealed = state.phase === 'scored' ? Object.entries(state.reveal || {}) : []
   return `
     <h2>${escapeHtml(t('dixit.title', { round: state.round }))}</h2>
     <p>${escapeHtml(t('dixit.storyteller', { name: name(state.storyteller) }))} ${state.clue ? `${escapeHtml(t('dixit.clue', { clue: '' }))}<strong>${escapeHtml(state.clue)}</strong>` : escapeHtml(t('dixit.waitClue'))}</p>
     ${scoreLine(state.scores, name)}
-    ${state.phase === 'clue' && me.id === state.storyteller ? `<input id="clue" placeholder="${escapeHtml(t('dixit.cluePlaceholder'))}" /><div class="hand">${hand.map((id) => cardButton(id)).join('')}</div>` : ''}
+    <div class="zone table-zone">
+      <h3>${escapeHtml(t('dixit.table'))}</h3>
+      ${voteFromTable ? `<p class="muted">${escapeHtml(t('dixit.pickTable'))}</p>` : ''}
+      ${faceDownCount ? `<div class="table-cards">${Array.from({ length: faceDownCount }, () => cardBack()).join('')}</div>` : ''}
+      ${tableCards.length ? `<div class="table-cards">${tableCards.map((id) => voteFromTable && id !== state.myCard ? cardButton(id, 'vote') : cardFace(id)).join('')}</div>` : ''}
+      ${revealed.length ? `<div class="table-cards">${revealed.map(([owner, id]) => `<div>${cardFace(id)}<small>${escapeHtml(name(owner))}</small></div>`).join('')}</div>` : ''}
+      ${!faceDownCount && !tableCards.length && !revealed.length ? `<p class="muted">${escapeHtml(t('dixit.tableEmpty'))}</p>` : ''}
+    </div>
+    ${state.phase === 'clue' && me.id === state.storyteller ? `<input id="clue" placeholder="${escapeHtml(t('dixit.cluePlaceholder'))}" />` : ''}
+    ${pickFromHand ? `<p class="muted">${escapeHtml(t('dixit.pickHand'))}</p>` : ''}
+    ${playing ? `<div class="zone hand-zone"><h3>${escapeHtml(t('dixit.yourCards'))}</h3><div class="hand${pickFromHand ? '' : ' quiet'}">${hand.map((id) => pickFromHand ? cardButton(id) : cardFace(id)).join('')}</div></div>` : ''}
     ${state.phase === 'clue' && me.id !== state.storyteller ? waitingFor([state.storyteller], name) : ''}
-    ${state.phase === 'play' && me.id !== state.storyteller && !playedIds.includes(me.id) ? `<div class="hand">${hand.map((id) => cardButton(id)).join('')}</div>` : ''}
     ${state.phase === 'play' ? waitingFor(others.filter((id) => !playedIds.includes(id)), name) : ''}
-    ${state.phase === 'vote' ? `<div class="hand">${table.map((id) => me.id !== state.storyteller && voted[me.id] == null && id !== state.myCard ? cardButton(id, 'vote') : cardFace(id)).join('')}</div>` : ''}
     ${state.phase === 'vote' ? waitingFor(others.filter((id) => voted[id] == null), name) : ''}
-    ${state.phase === 'scored' ? `<div class="hand">${Object.entries(state.reveal || {}).map(([owner, id]) => `<div>${cardFace(id)}<small>${escapeHtml(name(owner))}</small></div>`).join('')}</div>${me.id === state.storyteller ? `<button id="next">${escapeHtml(t('dixit.next'))}</button>` : waitingFor([state.storyteller], name)}` : ''}
+    ${state.phase === 'scored' ? `${me.id === state.storyteller ? `<button id="next">${escapeHtml(t('dixit.next'))}</button>` : waitingFor([state.storyteller], name)}` : ''}
     ${state.phase === 'done' ? `<div class="banner">${escapeHtml(t('dixit.over'))}</div>` : ''}
   `
 }
@@ -752,6 +869,35 @@ function cardFace(id) {
   return `<div class="card-face"><img class="card-art" src="./cards/${n}.jpg" alt="${escapeHtml(t('game.pictureAlt', { id }))}" /></div>`
 }
 
+function cardBack() {
+  return `<div class="card-face card-back" aria-hidden="true"></div>`
+}
+
+function roomBarHtml() {
+  if (screen !== 'room') return ''
+  return `<div class="room-bar"><button type="button" id="leave-room" class="secondary">${escapeHtml(t('room.leave'))}</button></div>`
+}
+
+function playersHtml(players) {
+  const host = room?.hostId === me.id
+  return `<div class="players">${players.map((player) => `<span class="player-chip">${escapeHtml(player.name)}${player.id === room.hostId ? ` · ${escapeHtml(t('room.host'))}` : ''}${host && player.id !== me.id ? `<button type="button" class="secondary" data-kick="${escapeHtml(player.id)}" data-name="${escapeHtml(player.name)}">${escapeHtml(t('room.kick'))}</button>` : ''}</span>`).join('')}</div>`
+}
+
+function confirmHtml() {
+  if (!confirmAsk) return ''
+  const kick = confirmAsk.kind === 'kick'
+  return `<div class="confirm-overlay"><div class="panel stack confirm-card"><p>${escapeHtml(kick ? t('room.kickConfirm', { name: confirmAsk.name }) : t('room.leaveConfirm'))}</p>${kick ? `<label><input id="kick-ban" type="checkbox"${confirmAsk.ban ? ' checked' : ''} /> ${escapeHtml(t('room.kickBan'))}</label>` : ''}<div class="row"><button type="button" id="confirm-yes">${escapeHtml(t('room.confirm'))}</button><button type="button" id="confirm-no" class="secondary">${escapeHtml(t('room.cancel'))}</button></div></div></div>`
+}
+
+function lockSpectator() {
+  const state = viewState()
+  if (!room?.gameId || !state || state.order?.includes(me.id)) return
+  app.querySelectorAll('button, input, select, textarea').forEach((el) => {
+    if (el.id === 'leave-room' || el.id === 'leave' || el.id === 'confirm-yes' || el.id === 'confirm-no' || el.id === 'kick-ban' || el.dataset.kick != null) return
+    el.disabled = true
+  })
+}
+
 function footer() {
   return `<footer>${escapeHtml(t('footer.text'))} <a href="./licenses/NOTICES.md">${escapeHtml(t('footer.credits'))}</a></footer>`
 }
@@ -761,17 +907,34 @@ function bind() {
     setLang(button.dataset.lang)
     homeError = homeError ? knownError(homeError) : ''
     bootError = bootError ? knownError(bootError) : ''
+    roomError = roomError ? knownError(roomError) : ''
     render(true)
   }))
   document.querySelector('#name')?.addEventListener('change', (event) => {
     me.name = event.target.value.trim()
-    localStorage.setItem('party-name', me.name)
+    storedSet('party-name', me.name)
   })
   document.querySelector('#create')?.addEventListener('click', createRoom)
   document.querySelector('#join')?.addEventListener('click', joinRoom)
   document.querySelector('#join-scan')?.addEventListener('click', joinFromScan)
   document.querySelectorAll('[data-game]').forEach((button) => button.addEventListener('click', () => begin(button.dataset.game)))
   document.querySelector('#leave')?.addEventListener('click', leaveGame)
+  document.querySelector('#leave-room')?.addEventListener('click', () => {
+    confirmAsk = { kind: 'leave' }
+    render(true)
+  })
+  document.querySelectorAll('[data-kick]').forEach((button) => button.addEventListener('click', () => {
+    confirmAsk = { kind: 'kick', playerId: button.dataset.kick, name: button.dataset.name, ban: false }
+    render(true)
+  }))
+  document.querySelector('#kick-ban')?.addEventListener('change', (event) => {
+    if (confirmAsk?.kind === 'kick') confirmAsk.ban = event.target.checked
+  })
+  document.querySelector('#confirm-no')?.addEventListener('click', () => {
+    confirmAsk = null
+    render(true)
+  })
+  document.querySelector('#confirm-yes')?.addEventListener('click', confirmAction)
   document.querySelector('#next')?.addEventListener('click', () => act({ type: 'NEXT' }))
   document.querySelector('#draw')?.addEventListener('click', () => act({ type: 'DRAW' }))
   document.querySelector('#yes')?.addEventListener('click', () => act({ type: 'VOTE_ACCUSE', yes: true }))
@@ -810,7 +973,7 @@ async function createRoom() {
   const name = value('#name') || t('game.player')
   const password = value('#password')
   me.name = name
-  localStorage.setItem('party-name', name)
+  storedSet('party-name', name)
   homeError = ''
   if (!password) {
     homeError = t('home.needPassword')
@@ -832,6 +995,7 @@ async function createRoom() {
     statePublic: null,
     scores: { [me.id]: 0 },
     starterId: me.id,
+    banned: {},
     updatedAt: Date.now()
   }
   try {
@@ -841,7 +1005,6 @@ async function createRoom() {
     render(true)
     return
   }
-  location.hash = `room-${id}`
   rememberRoom(id)
   screen = 'room'
   room = next
@@ -853,8 +1016,7 @@ async function joinRoom() {
   const code = value('#code').trim().toUpperCase()
   const name = value('#name') || t('game.player')
   me.name = name
-  localStorage.setItem('party-name', name)
-  location.hash = `room-${code}`
+  storedSet('party-name', name)
   rememberRoom(code)
   screen = 'room'
   enterRoom(code)
@@ -865,7 +1027,7 @@ async function joinFromScan() {
   if (!me.id) return
   const name = value('#name').trim() || t('game.player')
   me.name = name
-  localStorage.setItem('party-name', name)
+  storedSet('party-name', name)
   const code = roomFromLocation()
   if (!code) return
   screen = 'room'
@@ -882,6 +1044,141 @@ async function begin(gameId) {
   if (!game || seated.length < game.min || seated.length > game.max || seated.length < 3) return
   const players = rotatePlayers(seated, room.starterId)
   await publishState(startGame(gameId, players))
+}
+
+function homePageUrl() {
+  const path = String(location.pathname || '/').replace(/\/index\.html$/, '/').replace(/\/?$/, '/')
+  const params = new URLSearchParams(location.search || '')
+  params.delete('room')
+  const search = params.toString()
+  return `${path}${search ? `?${search}` : ''}`
+}
+
+function goHome(message = '') {
+  leavingRoom = false
+  seatedOnce = false
+  askedJoin = ''
+  confirmAsk = null
+  roomError = ''
+  clearWatch()
+  room = null
+  mine = null
+  secret = null
+  screen = 'home'
+  homeError = message
+  storedSet('party-room', '')
+  try {
+    const next = homePageUrl()
+    const current = `${location.pathname}${location.search}${location.hash}`
+    if (next !== current) history.replaceState(null, '', next)
+  } catch {
+    // Keep the current address if the browser blocks URL rewriting.
+  }
+  render(true)
+}
+
+function handleRemoved(next) {
+  const banned = Boolean(next?.banned?.[me.id])
+  goHome(banned ? t('room.banned') : t('room.kicked'))
+}
+
+async function confirmAction() {
+  if (!confirmAsk) return
+  if (confirmAsk.kind === 'leave') {
+    confirmAsk = null
+    await leaveRoom()
+    return
+  }
+  if (confirmAsk.kind === 'kick') {
+    const playerId = confirmAsk.playerId
+    const ban = Boolean(document.querySelector('#kick-ban')?.checked || confirmAsk.ban)
+    confirmAsk = null
+    await removePlayer(playerId, ban)
+    render(true)
+  }
+}
+
+async function leaveRoom() {
+  leavingRoom = true
+  const current = room
+  const myId = me.id
+  try {
+    if (current && myId && current.players?.[myId]) {
+      const others = playerList(current).filter((player) => player.id !== myId)
+      if (current.hostId === myId && others.length) {
+        current.hostId = others[0].id
+        current.hostSeenAt = Date.now()
+        beginRoomWrite()
+        try {
+          await backend.writeRoom(current)
+        } finally {
+          endRoomWrite()
+        }
+      }
+      if (others.length) {
+        await backend.addIntent(current.id, {
+          id: uid(),
+          playerId: myId,
+          action: { type: 'LEAVE' },
+          at: Date.now()
+        })
+        for (let attempt = 0; attempt < 12; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 250))
+          const latest = backend.readRoom ? await backend.readRoom(current.id) : room
+          if (latest && !latest.players?.[myId]) break
+        }
+      } else {
+        delete current.players[myId]
+        try {
+          await backend.writeRoom(current)
+        } catch {
+          // A lone host can leave even if the room write is blocked.
+        }
+      }
+    }
+  } catch {
+    // Return home even if the leave write fails.
+  }
+  goHome()
+}
+
+async function removePlayer(playerId, ban = false) {
+  if (!room || room.hostId !== me.id || !playerId || playerId === me.id) return
+  if (!room.players?.[playerId] && !(ban && room.banned?.[playerId])) return
+  if (room.players?.[playerId]) delete room.players[playerId]
+  if (ban) room.banned = { ...(room.banned || {}), [playerId]: true }
+  if (room.scores) delete room.scores[playerId]
+  if (room.starterId === playerId) room.starterId = playerList(room)[0]?.id || room.hostId
+  ensureSession(room)
+  if (room.gameId && secret?.state) {
+    const state = dropPlayer(secret.state, playerId)
+    if (playerList(room).length < 3 || (state.order && state.order.length < 3)) {
+      await endGameToLobby()
+      return
+    }
+    await publishState(state)
+    return
+  }
+  beginRoomWrite()
+  try {
+    await backend.writeRoom(room)
+  } finally {
+    endRoomWrite()
+  }
+}
+
+async function endGameToLobby() {
+  room.starterId = nextStarterId(playerList(room), room.starterId)
+  room.gameId = null
+  room.statePublic = null
+  secret = { state: null }
+  beginRoomWrite()
+  try {
+    await backend.writeSecret(room.id, secret)
+    await backend.writeRoom(room)
+  } finally {
+    endRoomWrite()
+  }
 }
 
 async function leaveGame() {
@@ -906,6 +1203,7 @@ async function leaveGame() {
 
 async function act(action) {
   if (!room?.gameId) return
+  if (!viewState()?.order?.includes(me.id)) return
   await backend.addIntent(room.id, {
     id: uid(),
     playerId: me.id,
@@ -1034,4 +1332,4 @@ function sendDrawing() {
   act({ type: 'SUBMIT', drawing: canvas.toDataURL('image/png') })
 }
 
-window.__partyTest = { startGame, reduceGame, gamesForCount, splitState, mergeView }
+window.__partyTest = { startGame, reduceGame, dropPlayer, gamesForCount, splitState, mergeView }

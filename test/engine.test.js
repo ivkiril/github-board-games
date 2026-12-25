@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { startGame, reduceGame, visibleClues } from '../src/games/engine.js'
+import { startGame, reduceGame, dropPlayer, visibleClues } from '../src/games/engine.js'
 import { splitState, mergeView } from '../src/games/privacy.js'
 import { gamesForCount } from '../src/catalog.js'
 
@@ -25,6 +25,10 @@ test('short modes start for every game', () => {
     assert.equal(state.game, id)
   }
   assert.equal(startGame('dixit', players(3)).maxRounds, 3)
+  const dixitDeck = startGame('dixit', players(3))
+  const dixitIds = [...Object.values(dixitDeck.hands).flat(), ...dixitDeck.deck].sort((a, b) => a - b)
+  assert.equal(dixitIds.length, 336)
+  assert.deepEqual(dixitIds, Array.from({ length: 336 }, (_, i) => i + 1))
   assert.equal(startGame('justone', players(3)).words.length, 5)
   assert.equal(startGame('spyfall', players(3)).duration, 6 * 60 * 1000)
   assert.equal(startGame('take5', players(3)).hands.p0.length, 10)
@@ -55,6 +59,14 @@ test('hidden information stays off the public table', () => {
   assert.equal(waveSplit.publicState.target, undefined)
   assert.equal(waveSplit.privates.p0.target, wave.target)
   assert.equal(waveSplit.privates.p1.target, null)
+
+  let dixit = startGame('dixit', players(3))
+  dixit = reduceGame(dixit, { type: 'CLUE', playerId: 'p0', clue: 'river', card: dixit.hands.p0[0] })
+  const dixitSplit = splitState(dixit)
+  assert.equal(dixitSplit.publicState.played, undefined)
+  assert.equal(dixitSplit.publicState.table, undefined)
+  assert.equal(dixitSplit.publicState.tableCount, 1)
+  assert.deepEqual(dixitSplit.publicState.playedIds, ['p0'])
 })
 
 test('just one cancels duplicate clues', () => {
@@ -166,4 +178,40 @@ test('herd and a one-player codenames team work with 3 players', () => {
   const index = codes.board.findIndex((card) => !card.revealed)
   codes = reduceGame(codes, { type: 'GUESS', playerId: 'p1', index })
   assert.equal(codes.board[index].revealed, true)
+})
+
+test('dropping a waiting player lets the round finish', () => {
+  let dixit = startGame('dixit', players(4))
+  dixit = reduceGame(dixit, { type: 'CLUE', playerId: 'p0', clue: 'river', card: dixit.hands.p0[0] })
+  dixit = reduceGame(dixit, { type: 'PLAY', playerId: 'p1', card: dixit.hands.p1[0] })
+  dixit = reduceGame(dixit, { type: 'PLAY', playerId: 'p2', card: dixit.hands.p2[0] })
+  assert.equal(dixit.phase, 'play')
+  dixit = dropPlayer(dixit, 'p3')
+  assert.equal(dixit.phase, 'vote')
+  assert.deepEqual(dixit.order, ['p0', 'p1', 'p2'])
+
+  let herd = startGame('herd', players(4))
+  herd = reduceGame(herd, { type: 'ANSWER', playerId: 'p0', text: 'cat' })
+  herd = reduceGame(herd, { type: 'ANSWER', playerId: 'p1', text: 'cat' })
+  herd = reduceGame(herd, { type: 'ANSWER', playerId: 'p2', text: 'dog' })
+  herd = dropPlayer(herd, 'p3')
+  assert.equal(herd.phase, 'reveal')
+})
+
+test('dropping the unique actor hands the role to the next player', () => {
+  let dixit = startGame('dixit', players(3))
+  dixit = dropPlayer(dixit, 'p0')
+  assert.equal(dixit.storyteller, 'p1')
+  assert.equal(dixit.phase, 'clue')
+
+  let wave = startGame('wavelength', players(3))
+  wave = dropPlayer(wave, 'p0')
+  assert.equal(wave.psychic, 'p1')
+  assert.equal(wave.phase, 'clue')
+
+  let spy = startGame('spyfall', players(3))
+  spy.spy = 'p2'
+  spy = dropPlayer(spy, 'p2')
+  assert.equal(spy.phase, 'done')
+  assert.equal(spy.winner, 'players')
 })

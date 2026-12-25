@@ -113,6 +113,7 @@ function publicSlice(state) {
   }
   if (pub.game === 'dixit' && (pub.phase === 'clue' || pub.phase === 'play')) {
     pub.playedIds = Object.keys(pub.played || {})
+    pub.tableCount = pub.playedIds.length
     delete pub.played
   }
   if (pub.game === 'dixit' && pub.phase === 'vote') {

@@ -37,6 +37,16 @@ const UI = {
     'room.leaderboard': 'Leaderboard',
     'room.score': '{name}: {score}',
     'room.startsNext': '{name} starts the next game.',
+    'room.leave': 'Leave room',
+    'room.leaveConfirm': 'Leave this room and return to the homepage?',
+    'room.kick': 'Kick',
+    'room.kickConfirm': 'Remove {name} from the room?',
+    'room.kickBan': 'Also ban this player from the room',
+    'room.confirm': 'Confirm',
+    'room.cancel': 'Cancel',
+    'room.kicked': 'You were removed from the room.',
+    'room.banned': 'You are banned from this room.',
+    'room.spectating': 'You are watching until the next game starts.',
     'game.back': 'Back to lobby',
     'game.loading': 'Loading the table…',
     'game.unknown': 'Unknown game.',
@@ -50,6 +60,11 @@ const UI = {
     'dixit.cluePlaceholder': 'Clue',
     'dixit.next': 'Next round',
     'dixit.over': 'Short game over.',
+    'dixit.yourCards': 'Your cards',
+    'dixit.table': 'On the table',
+    'dixit.tableEmpty': 'No pictures on the table yet.',
+    'dixit.pickHand': 'Choose a picture from your cards.',
+    'dixit.pickTable': 'Choose the storyteller\'s picture from the table.',
     'spy.title': 'Spyfall',
     'spy.youAreSpy': 'You are the spy.',
     'spy.locations': 'Locations',
@@ -207,6 +222,16 @@ const UI = {
     'room.leaderboard': 'Класиране',
     'room.score': '{name}: {score}',
     'room.startsNext': '{name} започва следващата игра.',
+    'room.leave': 'Напусни стаята',
+    'room.leaveConfirm': 'Да напуснете тази стая и да се върнете към началната страница?',
+    'room.kick': 'Изгони',
+    'room.kickConfirm': 'Да премахнете {name} от стаята?',
+    'room.kickBan': 'Също забрани на този играч да влиза в стаята',
+    'room.confirm': 'Потвърди',
+    'room.cancel': 'Отказ',
+    'room.kicked': 'Бяхте премахнати от стаята.',
+    'room.banned': 'Нямате достъп до тази стая.',
+    'room.spectating': 'Гледате, докато започне следващата игра.',
     'game.back': 'Към лобито',
     'game.loading': 'Масата се зарежда…',
     'game.unknown': 'Непозната игра.',
@@ -220,6 +245,11 @@ const UI = {
     'dixit.cluePlaceholder': 'Улика',
     'dixit.next': 'Следващ рунд',
     'dixit.over': 'Кратката игра свърши.',
+    'dixit.yourCards': 'Вашите карти',
+    'dixit.table': 'На масата',
+    'dixit.tableEmpty': 'На масата още няма картини.',
+    'dixit.pickHand': 'Изберете картина от вашите карти.',
+    'dixit.pickTable': 'Изберете картината на разказвача от масата.',
     'spy.title': 'Шпионин',
     'spy.youAreSpy': 'Вие сте шпионинът.',
     'spy.locations': 'Места',
@@ -365,7 +395,12 @@ function storage() {
 }
 
 function detectLang() {
-  const saved = storage()?.getItem(STORAGE_KEY)
+  let saved = null
+  try {
+    saved = storage()?.getItem(STORAGE_KEY)
+  } catch {
+    saved = null
+  }
   if (LANGS.includes(saved)) return saved
   const nav = typeof navigator === 'undefined' ? '' : String(navigator.language || navigator.userLanguage || '')
   return nav.toLowerCase().startsWith('bg') ? 'bg' : 'en'
@@ -377,7 +412,11 @@ export function getLang() {
 
 export function setLang(lang) {
   currentLang = LANGS.includes(lang) ? lang : 'en'
-  storage()?.setItem(STORAGE_KEY, currentLang)
+  try {
+    storage()?.setItem(STORAGE_KEY, currentLang)
+  } catch {
+    // Language still switches for this visit if storage is blocked.
+  }
   applyDocumentLang()
   return currentLang
 }
@@ -458,6 +497,9 @@ export function knownError(message) {
   const text = String(message || '')
   if (text === 'home.needPassword' || text === 'Enter the room password.' || text === UI.en['home.needPassword'] || text === UI.bg['home.needPassword']) {
     return t('home.needPassword')
+  }
+  if (text === 'room.banned' || text === UI.en['room.banned'] || text === UI.bg['room.banned']) {
+    return t('room.banned')
   }
   return text
 }

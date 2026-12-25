@@ -39,7 +39,14 @@ input, textarea, select { width: 100%; }
 .game-card { text-align: left; background: var(--card); color: var(--ink); border: 1px solid var(--line); }
 .game-card small { display: block; color: var(--muted); font-weight: 400; margin-top: 4px; }
 .players { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
-.players span { background: #3a2b63; border-radius: 999px; padding: 6px 10px; }
+.players span, .players .player-chip { background: #3a2b63; border-radius: 999px; padding: 6px 10px; display: inline-flex; align-items: center; gap: 8px; }
+.players .player-chip button { padding: 4px 8px; font-size: 12px; border-radius: 999px; }
+.room-bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 12px; }
+.room-bar button { flex: 1; }
+.confirm-overlay { position: fixed; inset: 0; background: rgba(10, 6, 20, 0.72); display: grid; place-items: center; padding: 16px; z-index: 20; }
+.confirm-card { width: min(420px, 100%); }
+.confirm-card label { display: flex; gap: 8px; align-items: center; color: var(--ink); }
+.confirm-card input[type="checkbox"] { width: auto; }
 .invite { margin: 12px 0; text-align: center; }
 .invite p { margin: 8px 0 0; }
 .qr { display: block; width: 196px; height: 196px; margin: 0 auto; background: #fff; border-radius: 12px; }
@@ -51,7 +58,18 @@ input, textarea, select { width: 100%; }
 .leaderboard li { margin: 4px 0; }
 .leaderboard p { margin: 10px 0 0; }
 .banner { background: #3a2148; border-radius: 12px; padding: 10px 12px; }
-.hand, .board { display: grid; gap: 8px; }
+.hand, .board, .table-cards { display: grid; gap: 8px; }
+.hand { grid-template-columns: repeat(3, 1fr); }
+.table-cards { grid-template-columns: repeat(3, 1fr); }
+.hand.quiet { opacity: 0.55; }
+.hand.quiet .card-art { height: 88px; }
+.zone { display: grid; gap: 8px; }
+.zone h3 { margin: 0; font-size: 16px; }
+.card-back {
+  min-height: 140px;
+  background:
+    repeating-linear-gradient(135deg, #3a2b63 0 10px, #2a1d4d 10px 20px);
+}
 .board { grid-template-columns: repeat(5, 1fr); }
 .tile { min-height: 64px; border-radius: 12px; padding: 8px; background: #efe7c8; color: #221400; font-weight: 700; }
 .tile.red { background: #d62828; color: white; }

@@ -54,8 +54,47 @@ export function reduceGame(state, action) {
   return handlers[next.game](next, action)
 }
 
+export function dropPlayer(state, playerId) {
+  if (!state || !playerId) return state
+  const next = structuredClone(state)
+  if (!next.order?.includes(playerId)) return next
+  const handlers = {
+    dixit: dropDixit,
+    spyfall: dropSpyfall,
+    wavelength: dropWavelength,
+    take5: dropTake5,
+    uno: dropUno,
+    cah: dropCah,
+    skribbl: dropSkribbl,
+    drawphone: dropDrawphone,
+    justone: dropJustOne,
+    codenames: dropCodenames,
+    herd: dropHerd
+  }
+  handlers[next.game]?.(next, playerId)
+  return next
+}
+
+function dropFromOrder(state, playerId) {
+  const index = state.order.indexOf(playerId)
+  if (index < 0) return -1
+  state.order.splice(index, 1)
+  return index
+}
+
+function adjustSeat(index, droppedIndex, length) {
+  if (!length) return 0
+  if (droppedIndex < index) return index - 1
+  if (index >= length) return 0
+  return index
+}
+
+function forgetPlayer(map, playerId) {
+  if (map && typeof map === 'object') delete map[playerId]
+}
+
 function startDixit(ids) {
-  const deck = shuffle(cards(84))
+  const deck = shuffle(cards(336))
   const hands = {}
   ids.forEach((id) => { hands[id] = [] })
   for (let i = 0; i < 6; i++) ids.forEach((id) => hands[id].push(deck.pop()))
@@ -144,6 +183,54 @@ function nextDixit(state) {
   state.phase = 'clue'
 }
 
+function restartDixitRound(state, storyteller) {
+  Object.entries(state.played || {}).forEach(([id, card]) => {
+    if (state.hands[id]) {
+      if (!state.hands[id].includes(card)) state.hands[id].push(card)
+    } else if (card != null) {
+      state.deck.push(card)
+    }
+  })
+  state.played = {}
+  state.votes = {}
+  state.clue = ''
+  state.reveal = null
+  state.storyteller = storyteller
+  state.phase = 'clue'
+}
+
+function dropDixit(state, playerId) {
+  const wasStoryteller = state.storyteller === playerId
+  const droppedCard = state.played?.[playerId]
+  const index = dropFromOrder(state, playerId)
+  forgetPlayer(state.hands, playerId)
+  forgetPlayer(state.scores, playerId)
+  forgetPlayer(state.played, playerId)
+  forgetPlayer(state.votes, playerId)
+  if (droppedCard != null) {
+    Object.entries(state.votes || {}).forEach(([id, card]) => {
+      if (card === droppedCard) delete state.votes[id]
+    })
+    if (state.reveal) forgetPlayer(state.reveal, playerId)
+  } else if (state.reveal) {
+    forgetPlayer(state.reveal, playerId)
+  }
+  if (!state.order.length) return
+  const nextStoryteller = state.order[Math.min(index, state.order.length - 1)]
+  if (wasStoryteller && (state.phase === 'play' || state.phase === 'vote')) {
+    restartDixitRound(state, nextStoryteller)
+    return
+  }
+  if (wasStoryteller) state.storyteller = nextStoryteller
+  if (state.phase === 'play' && Object.keys(state.played).length === state.order.length) {
+    state.phase = 'vote'
+  }
+  if (state.phase === 'vote') {
+    const others = state.order.filter((id) => id !== state.storyteller)
+    if (others.length && others.every((id) => state.votes[id] != null)) scoreDixit(state)
+  }
+}
+
 function startSpyfall(ids) {
   const location = pick(locations)
   const spy = pick(ids)
@@ -200,6 +287,39 @@ function reduceSpyfall(state, action) {
     state.phase = 'done'
   }
   return state
+}
+
+function dropSpyfall(state, playerId) {
+  const wasSpy = state.spy === playerId
+  dropFromOrder(state, playerId)
+  forgetPlayer(state.privateRoles, playerId)
+  forgetPlayer(state.votes, playerId)
+  if (state.phase === 'done') return
+  if (wasSpy) {
+    state.winner = 'players'
+    state.phase = 'done'
+    return
+  }
+  if (state.phase === 'accused' && (state.accusation?.target === playerId || state.accusation?.by === playerId)) {
+    state.phase = 'talk'
+    state.accusation = null
+    state.votes = {}
+    return
+  }
+  if (state.phase === 'accused') {
+    const voters = state.order.filter((id) => id !== state.accusation.target)
+    if (voters.length && voters.every((id) => state.votes[id] != null)) {
+      const yes = voters.filter((id) => state.votes[id]).length
+      if (yes > voters.length / 2) {
+        state.winner = state.accusation.target === state.spy ? 'players' : 'spy'
+        state.phase = 'done'
+      } else {
+        state.phase = 'talk'
+        state.accusation = null
+        state.votes = {}
+      }
+    }
+  }
 }
 
 function startWavelength(ids) {
@@ -262,6 +382,43 @@ function reduceWavelength(state, action) {
     state.phase = 'clue'
   }
   return state
+}
+
+function scoreWavelengthGuesses(state) {
+  const others = state.order.filter((id) => id !== state.psychic)
+  state.points = {}
+  let psychicScores = false
+  others.forEach((id) => {
+    const points = wavePoints(state.guesses[id], state.target)
+    state.points[id] = points
+    state.scores[id] += points
+    if (points >= 3) psychicScores = true
+  })
+  if (psychicScores) state.scores[state.psychic] += 1
+  state.phase = 'reveal'
+}
+
+function dropWavelength(state, playerId) {
+  const wasPsychic = state.psychic === playerId
+  const index = dropFromOrder(state, playerId)
+  forgetPlayer(state.scores, playerId)
+  forgetPlayer(state.guesses, playerId)
+  forgetPlayer(state.points, playerId)
+  if (!state.order.length) return
+  if (wasPsychic) {
+    state.psychic = state.order[Math.min(index, state.order.length - 1)]
+    if (state.phase === 'guess' || state.phase === 'clue') {
+      state.clue = ''
+      state.guesses = {}
+      state.points = {}
+      state.phase = 'clue'
+    }
+    return
+  }
+  if (state.phase === 'guess') {
+    const others = state.order.filter((id) => id !== state.psychic)
+    if (others.length && others.every((id) => state.guesses[id] != null)) scoreWavelengthGuesses(state)
+  }
 }
 
 function startTake5(ids) {
@@ -344,6 +501,30 @@ function takeRow(state, playerId, rowIndex, card) {
   state.bulls[playerId] += row.reduce((sum, value) => sum + bull(value), 0)
   state.scores[playerId] = state.bulls[playerId]
   state.rows[rowIndex] = [card]
+}
+
+function dropTake5(state, playerId) {
+  if (state.phase === 'choose' && state.chooser === playerId) {
+    takeRow(state, playerId, 0, state.pendingCard)
+    const queued = state.queued || []
+    state.chooser = null
+    state.pendingCard = null
+    state.queued = []
+    state.phase = 'play'
+    queued.forEach(([id, card]) => {
+      if (id !== playerId) state.played[id] = card
+    })
+    if (Object.keys(state.played).length) resolveTake5(state)
+  }
+  dropFromOrder(state, playerId)
+  forgetPlayer(state.hands, playerId)
+  forgetPlayer(state.played, playerId)
+  forgetPlayer(state.scores, playerId)
+  forgetPlayer(state.bulls, playerId)
+  if (state.queued) state.queued = state.queued.filter(([id]) => id !== playerId)
+  if (!state.order.length) return
+  if (state.phase === 'play' && Object.keys(state.played).length === state.order.length) resolveTake5(state)
+  if (state.phase === 'play' && state.hands[state.order[0]]?.length === 0) state.phase = 'done'
 }
 
 function startUno(ids) {
@@ -433,6 +614,18 @@ function advanceUno(state, steps) {
   state.turn = (state.turn + state.direction * steps + state.order.length * 8) % state.order.length
 }
 
+function dropUno(state, playerId) {
+  const index = dropFromOrder(state, playerId)
+  forgetPlayer(state.hands, playerId)
+  forgetPlayer(state.saidUno, playerId)
+  if (!state.order.length) {
+    state.turn = 0
+    return
+  }
+  if (index < state.turn) state.turn -= 1
+  if (state.turn >= state.order.length) state.turn = 0
+}
+
 function startCah(ids) {
   const deck = shuffle(cah.white)
   const hands = {}
@@ -484,6 +677,29 @@ function reduceCah(state, action) {
     state.phase = 'play'
   }
   return state
+}
+
+function dropCah(state, playerId) {
+  const wasJudge = state.judge === playerId
+  const index = dropFromOrder(state, playerId)
+  const playedCard = state.played?.[playerId]
+  forgetPlayer(state.hands, playerId)
+  forgetPlayer(state.played, playerId)
+  forgetPlayer(state.scores, playerId)
+  if (!state.order.length) return
+  if (wasJudge) {
+    state.judge = state.order[Math.min(index, state.order.length - 1)]
+    if (state.played[state.judge] != null && state.hands[state.judge]) {
+      state.hands[state.judge].push(state.played[state.judge])
+      delete state.played[state.judge]
+    }
+  } else if (playedCard != null && state.phase === 'judge' && state.winnerCard === playedCard) {
+    state.winnerCard = null
+  }
+  if (state.phase === 'play') {
+    const others = state.order.filter((id) => id !== state.judge)
+    if (others.length && others.every((id) => state.played[id] != null)) state.phase = 'judge'
+  }
 }
 
 function startSkribbl(ids) {
@@ -540,6 +756,29 @@ function nextSkribbl(state) {
   state.revealed = false
 }
 
+function dropSkribbl(state, playerId) {
+  const drawer = state.order[state.drawerIndex]
+  const index = dropFromOrder(state, playerId)
+  forgetPlayer(state.guesses, playerId)
+  forgetPlayer(state.scores, playerId)
+  if (!state.order.length) return
+  if (drawer === playerId) {
+    if (index >= state.order.length) {
+      state.phase = 'done'
+      return
+    }
+    state.drawerIndex = index
+    state.word = pick(skribbl.single)
+    state.guesses = {}
+    state.strokes = []
+    state.startedAt = now()
+    state.phase = 'draw'
+    state.revealed = false
+    return
+  }
+  state.drawerIndex = adjustSeat(state.drawerIndex, index, state.order.length)
+}
+
 function startDrawphone(ids) {
   const prompts = shuffle(skribbl.single).slice(0, ids.length)
   const books = {}
@@ -576,6 +815,26 @@ function reduceDrawphone(state, action) {
   }
   state._source = source
   return state
+}
+
+function finishDrawphoneStep(state) {
+  Object.entries(state.inbox).forEach(([playerId, entry]) => {
+    const playerIndex = state.order.indexOf(playerId)
+    const bookOwner = state.order[(playerIndex - state.step + state.order.length) % state.order.length]
+    state.books[bookOwner].push(entry)
+  })
+  state.inbox = {}
+  state.step += 1
+  if (state.step >= state.maxSteps) state.phase = 'done'
+  else state.phase = state.phase === 'draw' ? 'guess' : 'draw'
+}
+
+function dropDrawphone(state, playerId) {
+  dropFromOrder(state, playerId)
+  forgetPlayer(state.books, playerId)
+  forgetPlayer(state.inbox, playerId)
+  if (!state.order.length || state.phase === 'done') return
+  if (Object.keys(state.inbox).length === state.order.length) finishDrawphoneStep(state)
 }
 
 function startJustOne(ids) {
@@ -617,6 +876,30 @@ function reduceJustOne(state, action) {
     state.phase = 'clue'
   }
   return state
+}
+
+function dropJustOne(state, playerId) {
+  const guesser = state.order[state.guesserIndex]
+  const index = dropFromOrder(state, playerId)
+  forgetPlayer(state.clues, playerId)
+  if (!state.order.length) return
+  if (guesser === playerId && state.phase !== 'reveal' && state.phase !== 'done') {
+    if (state.wordIndex >= state.words.length - 1 || state.score >= state.target) {
+      state.phase = 'done'
+      return
+    }
+    state.wordIndex += 1
+    state.guesserIndex = index >= state.order.length ? 0 : index
+    state.clues = {}
+    state.phase = 'clue'
+    return
+  }
+  state.guesserIndex = adjustSeat(state.guesserIndex, index, state.order.length)
+  if (state.phase === 'clue') {
+    const current = state.order[state.guesserIndex]
+    const others = state.order.filter((id) => id !== current)
+    if (others.length && others.every((id) => state.clues[id])) state.phase = 'guess'
+  }
 }
 
 export function visibleClues(state) {
@@ -699,6 +982,24 @@ function endCodenamesTurn(state) {
   state.guessesLeft = 0
 }
 
+function dropCodenames(state, playerId) {
+  dropFromOrder(state, playerId)
+  ;['red', 'blue'].forEach((team) => {
+    state.teams[team] = (state.teams[team] || []).filter((id) => id !== playerId)
+    if (state.spymasters[team] === playerId) state.spymasters[team] = state.teams[team][0] || null
+  })
+  if (state.phase === 'done') return
+  if (!state.teams.red.length) {
+    state.winner = 'blue'
+    state.phase = 'done'
+    return
+  }
+  if (!state.teams.blue.length) {
+    state.winner = 'red'
+    state.phase = 'done'
+  }
+}
+
 function startHerd(ids) {
   return {
     game: 'herd',
@@ -744,6 +1045,16 @@ function scoreHerd(state) {
   state.order.forEach((id) => { if (!winners.includes(id)) state.cows[id] += 1 })
   state.last = { question: state.questions[state.index], answers: { ...state.answers }, winners }
   state.phase = 'reveal'
+}
+
+function dropHerd(state, playerId) {
+  dropFromOrder(state, playerId)
+  forgetPlayer(state.answers, playerId)
+  forgetPlayer(state.cows, playerId)
+  if (state.last?.answers) forgetPlayer(state.last.answers, playerId)
+  if (state.phase === 'answer' && state.order.length && state.order.every((id) => state.answers[id])) {
+    scoreHerd(state)
+  }
 }
 
 export function cardStyle(id) {
