@@ -1,3 +1,5 @@
+import { nextUnderfilledSince, shouldExpireRoom } from '../room-expiry.js'
+
 const KEY = 'party-games-store'
 
 function empty() {
@@ -32,6 +34,25 @@ function load() {
   }
 }
 
+function sweep(store, now = Date.now()) {
+  let changed = false
+  Object.keys(store.rooms || {}).forEach((id) => {
+    const room = store.rooms[id]
+    const next = { ...room, underfilledSince: nextUnderfilledSince(room, now) }
+    if (shouldExpireRoom(next, now)) {
+      delete store.rooms[id]
+      delete store.privates[id]
+      delete store.secrets[id]
+      delete store.intents[id]
+      changed = true
+    } else if (room.underfilledSince !== next.underfilledSince) {
+      store.rooms[id] = next
+      changed = true
+    }
+  })
+  return changed
+}
+
 function save(store) {
   storedSet(KEY, JSON.stringify(store))
   bus?.postMessage({ t: Date.now() })
@@ -59,17 +80,29 @@ export function localBackend() {
         id = 'p' + Math.random().toString(36).slice(2, 10)
         storedSet('party-player', id)
       }
+      const store = load()
+      if (sweep(store)) save(store)
       return id
     },
+    async expireRooms() {
+      const store = load()
+      if (sweep(store)) save(store)
+    },
     async readRoom(roomId) {
-      return structuredClone(load().rooms[roomId] || null)
+      const store = load()
+      if (sweep(store)) save(store)
+      return structuredClone(store.rooms[roomId] || null)
     },
     watchRoom(roomId, onChange) {
-      return watch((store) => store.rooms[roomId] || null, onChange)
+      return watch((store) => {
+        if (sweep(store)) save(store)
+        return store.rooms[roomId] || null
+      }, onChange)
     },
     async createRoom(room, password) {
       if (!String(password || '').trim()) throw new Error('home.needPassword')
       const store = load()
+      sweep(store)
       store.rooms[room.id] = room
       save(store)
     },

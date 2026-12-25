@@ -10,6 +10,7 @@ import {
   deleteDoc,
   addDoc
 } from 'firebase/firestore'
+import { nextUnderfilledSince, shouldExpireRoom } from '../room-expiry.js'
 
 export function firebaseBackend(config) {
   const app = initializeApp(config)
@@ -32,11 +33,29 @@ export function firebaseBackend(config) {
       return auth.currentUser.uid
     },
     async readRoom(roomId) {
-      const snap = await getDoc(doc(db, 'rooms', roomId))
-      return snap.exists() ? snap.data() : null
+      const ref = doc(db, 'rooms', roomId)
+      const snap = await getDoc(ref)
+      if (!snap.exists()) return null
+      const room = snap.data()
+      const now = Date.now()
+      const next = { ...room, underfilledSince: nextUnderfilledSince(room, now) }
+      if (shouldExpireRoom(next, now)) {
+        await deleteDoc(ref)
+        return null
+      }
+      if (room.underfilledSince !== next.underfilledSince) {
+        await setDoc(ref, { underfilledSince: next.underfilledSince }, { merge: true })
+      }
+      return next
     },
     watchRoom(roomId, onChange) {
-      return onSnapshot(doc(db, 'rooms', roomId), (snap) => onChange(snap.exists() ? snap.data() : null))
+      return onSnapshot(doc(db, 'rooms', roomId), async (snap) => {
+        if (!snap.exists()) {
+          onChange(null)
+          return
+        }
+        onChange(await this.readRoom(roomId))
+      })
     },
     async createRoom(room, password) {
       if (!String(password || '').trim()) throw new Error('home.needPassword')

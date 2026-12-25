@@ -114,6 +114,10 @@ export function supabaseBackend(config) {
       if (signed.error) throw signed.error
       return signed.data.user.id
     },
+    async expireRooms() {
+      const { error } = await client.rpc('expire_rooms')
+      if (error) throw error
+    },
     async readRoom(roomId) {
       const { data, error } = await client.from('rooms').select('*').eq('id', roomId).maybeSingle()
       if (error) throw error

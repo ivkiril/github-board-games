@@ -53,8 +53,16 @@ async function boot() {
   applyDocumentLang()
   render(true)
   setInterval(tickTimer, 1000)
+  setInterval(() => {
+    backend.expireRooms?.().catch(() => {})
+  }, 60000)
   try {
     me.id = await backend.signIn()
+    try {
+      await backend.expireRooms?.()
+    } catch {
+      // Room cleanup should not block sign-in.
+    }
     const code = roomFromLocation()
     if (code) {
       screen = 'room'
@@ -182,6 +190,15 @@ function applyWatchedRoom(next) {
     room = next
     return
   }
+  if (!next) {
+    if (seatedOnce || room) {
+      goHome(t('room.expired'))
+      return
+    }
+    room = null
+    render()
+    return
+  }
   if (next) ensureSession(next)
   if (seatedOnce && next && me.id && !next.players?.[me.id]) {
     handleRemoved(next)
@@ -251,6 +268,7 @@ async function retryRoom(code) {
     if (screen !== 'room' || room) return
     await pullRoom(code)
   }
+  if (screen === 'room' && !room && !leavingRoom) goHome(t('room.expired'))
 }
 
 async function maybeJoin() {
@@ -996,9 +1014,12 @@ async function createRoom() {
     scores: { [me.id]: 0 },
     starterId: me.id,
     banned: {},
-    updatedAt: Date.now()
+    updatedAt: Date.now(),
+    createdAt: Date.now(),
+    underfilledSince: Date.now()
   }
   try {
+    await backend.expireRooms?.()
     await backend.createRoom(next, password)
   } catch (error) {
     homeError = t('home.createFailed')
